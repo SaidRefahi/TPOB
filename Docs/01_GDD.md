@@ -6,7 +6,7 @@ tags:
   - design
   - tpob
 created: 2026-09-16
-updated: 2026-09-16
+updated: 2026-11-24
 ---
 
 # 🎮 Game Design Document (GDD): Two Pilots, One Robot (TPOB)
@@ -15,16 +15,16 @@ updated: 2026-09-16
 
 * **Título:** Two Pilots, One Robot (TPOB)
 * **Género:** Cooperativo Asimétrico de Puzzles basado en Física
-* **Plataforma:** PC (Steam / LAN / Red Privada)
-* **Jugadores:** 2 Jugadores (Co-op estricto)
-* **Cámara:** 2.5D / 3D con perspectiva isométrica dinámica gestionada por [[02_Arquitectura#cinemachine-3x|Cinemachine 3.x]]
-* **Premisa Central:** Dos jugadores controlan partes distintas de un mismo cuerpo mecánico. Deben alternar constantemente entre operar como dos módulos separados independientes o fusionarse en un único coloso bípedo para superar desafíos de peso, alcance y sincronización.
+* **Plataforma:** PC (Online por Código de Sala `PurrTransport` P2P/Relay · LAN · **Modo Local en la misma PC**)
+* **Jugadores:** 2 Jugadores (Co-op estricto con opción de **Swap de Roles** en Lobby y Pausa)
+* **Cámara y Legibilidad:** 3D con perspectiva isométrica dinámica gestionada por [[02_Arquitectura|Cinemachine 3.x]], apoyada por transparencia automática de muros (`WallTransparencyCoordinator`) y siluetas de rayos X (`PlayerXRaySilhouette`).
+* **Premisa Central:** Dos jugadores controlan partes distintas de un mismo cuerpo mecánico (**Piernas** y **Torso**). Deben alternar constantemente entre operar como dos módulos separados independientes o fusionarse en un único coloso bípedo/cuadrúpedo para superar desafíos de peso, alcance, magnetismo y sincronización.
 
 ---
 
 ## 👥 2. Roles de Jugador y Capacidades
 
-```
+```text
                        ┌──────────────────────────────┐
                        │      ROBOT (FUSIONADO)       │
                        └──────────────┬───────────────┘
@@ -35,100 +35,81 @@ updated: 2026-09-16
 │   JUGADOR 1: PIERNAS      │                   │    JUGADOR 2: TORSO       │
 │  (Locomoción y Fuerza)    │                   │(Manipulación y Precisión) │
 ├───────────────────────────┤                   ├───────────────────────────┤
-│ • Caminar / Correr        │                   │ • Agarre y Posicionado    │
-│ • Salto normal y cargado  │                   │ • Lanzamiento balístico   │
-│ • Patada física contundente│                  │ • Rayo Magnético          │
-│ • Empujar objetos pesados │                   │ • Trepar rejas/andamios   │
-│ • Anclaje al suelo        │                   │ • Accionar palancas       │
-│ • Servir de contrapeso    │                   │ • Sujetar mecanismos      │
+│ • Caminar / Sprint        │                   │ • Apuntado 360°           │
+│ • Salto individual/fusión │                   │ • Agarre y Posicionado    │
+│ • Patada simple y cargada │                   │ • Lanzamiento balístico   │
+│ • Botas Magnéticas (Muros)│                   │ • Rayo Magnético Tractor  │
+│ • Empujar cajas pesadas   │                   │ • Operar Catapulta Elástica│
+│ • Servir de contrapeso    │                   │ • Palancas y Puertas Mag. │
 └───────────────────────────┘                   └───────────────────────────┘
 ```
 
-### 🦿 Jugador 1: Piernas (Locomoción y Tracción)
-* **Función:** Es el motor físico del equipo. Administra la masa, la inercia, la velocidad horizontal/vertical y el impacto contundente.
-* **Habilidades Clave:**
-  1. **Locomoción (Caminar/Correr):** Movimiento analógico omnidireccional con aceleración y desaceleración basadas en fricción física.
-  2. **Salto (Impulso Vertical):** Permite superar desniveles. Al estar fusionado, el salto eleva el peso conjunto de ambos jugadores.
-  3. **Patada Frontal:** Impulso cinético de alta energía que desplaza objetos móviles ([[02_Arquitectura#patrón-command|KickCommand]]), activa botones de impacto y destruye obstáculos estructuralmente débiles.
-  4. **Empujar/Tirar Cajas Pesadas:** Capacidad de empujar bloques y maquinaria con gran masa que Torso no puede desplazar solo.
-  5. **Anclaje al Suelo (Lock):** Bloquea las extremidades inferiores contra el pavimento para resistir fuerzas de retroceso, viento o la atracción del imán de Torso.
-  6. **Contrapeso:** Su masa actúa como peso estabilizador en plataformas basculantes y balancines.
+### 🦿 Jugador 1: Piernas (Locomoción, Adhesión Magnética y Demolición)
+* **Función:** Es el motor físico del equipo (`LegsController`). Administra la masa (`70 kg` base, `110 kg` fusionado), la inercia, la tracción sobre paredes magnéticas y el impacto contundente.
+* **Habilidades Clave Implementadas:**
+  1. **Locomoción Procedural (`LegsSplineHoseAnimator`):** Movimiento omnidireccional con marcha cuadrúpeda de manguera metálica (`FootAnchoredCentering`) y modo sprint.
+  2. **Salto:** Permite superar desniveles y disparar el lanzamiento cuando el robot fusionado tensa una **Catapulta Elástica** (`CatapultMechanism`).
+  3. **Patada Física Simple y Cargada:** Al mantener presionado el botón de patada, carga potencia mostrando la parábola predictiva (`KickTrajectoryVisualizer`) y destello visual (`KickChargeFlash`), demoliendo muros frágiles (`BreakableWall`), lanzando cajas o impulsando al propio Torso.
+  4. **Botas Magnéticas (`MagneticWall` / `MagneticBootsVisuals`):** Permiten adherirse y caminar por superficies ferromagnéticas inclinadas o verticales.
+  5. **Empujar Cajas Pesadas (`PushableBox`) y Contrapeso (`WeightPlatform` / `SeeSawPlatform`):** Aporta la masa principal necesaria para vencer umbrales de peso.
 
-### 🦾 Jugador 2: Torso, Brazos y Cabeza (Manipulación y Precisión)
-* **Función:** Es la herramienta de interacción fina, visión y alcance del equipo.
-* **Habilidades Clave:**
-  1. **Apuntar y Orientar:** Rotación independiente de 360° para la parte superior del cuerpo.
-  2. **Agarrar y Colocar:** Sujeta objetos físicos interactivos (`IGrabbable`), llaves, baterías o cubos y los deposita en sockets o receptáculos con precisión milimétrica.
-  3. **Lanzamiento con Arco Parabólico:** Proyecta objetos en trayectorias balísticas calculadas (incluyendo al propio Torso si es catapultado por Piernas).
-  4. **Atracción Magnética:** Emite un pulso/haz electromagnético que atrae objetos metálicos ligeros (`IMagnetic`) desde distancias inalcanzables.
-  5. **Trepar:** Se adhiere a mallas, escalerillas y vigas metálicas para alcanzar interruptores altos a los que Piernas no puede acceder.
-  6. **Operar Palancas y Manivelas:** Gira y sostiene válvulas de flujo continuo mientras Piernas aprovecha la ventana de tiempo.
-  7. **Mantener en Posición:** Mantiene compuertas mecánicas abiertas mientras se agota su resistencia o Piernas cruza.
+### 🦾 Jugador 2: Torso y Brazos Articulados (Manipulación y Electromagnetismo)
+* **Función:** Es la herramienta de interacción fina, puntería 360° y control magnético del equipo (`TorsoController` + `TorsoProceduralArms` con dedos articulados).
+* **Habilidades Clave Implementadas:**
+  1. **Apuntado 360° y Gateo Procedural:** Separado se desplaza arrastrándose con sus brazos mecánicos (`40 kg`); fusionado opera como torreta superior independiente sobre `FusionSocket`.
+  2. **Agarrar y Colocar (`IGrabbable`):** Sujeta cajas (`GrabbableBox`) y llaves (`MagneticKey`) en su `HoldSocket` para insertarlas en receptáculos (`PuzzleSocket`).
+  3. **Lanzamiento Balístico:** Proyecta objetos sostenidos siguiendo un arco parabólico configurable.
+  4. **Rayo Magnético Tractor (`MagneticBeamVisualizer`):** Atrae objetos metálicos (`IMagnetic`) a distancia y permite arrastrar **Puertas Magnéticas Pesadas** (`HeavyMagneticDoor` / `IHeavyMagneticDraggable`).
+  5. **Tensado de Catapulta Cooperativa (`CatapultMechanism`):** Torso sujeta la correa elástica (`Strap_Handle`), Piernas retrocede tensando las bandas y al saltar dispara un vuelo balístico calculado (`CatapultTrajectoryVisualizer`).
+  6. **Accionar Mecanismos y Escalar (`LeverMechanism`, `IClimbable`):** Activa interruptores/palancas y trepa superficies habilitadas.
 
 ---
 
 ## 🔄 3. Estados del Robot: Fusión y Separación
 
-El núcleo estratégico del juego reside en saber **cuándo permanecer unidos** y **cuándo dividirse**:
+El núcleo estratégico del juego reside en saber **cuándo permanecer unidos** y **cuándo dividirse** (gestionado por `RobotCoordinator` mediante `FusionStrategy` y `SeparationStrategy`):
 
 | Estado | Características Mecánicas | Ventajas Tácticas | Desventajas / Riesgos |
 | :--- | :--- | :--- | :--- |
-| **Separados** | Dos entidades físicas independientes con su propio `NetworkRigidbody`. Piernas tiene libre movimiento pero no manipula; Torso tiene movilidad limitada (rodar/arrastrarse/trepar) pero gran alcance interactivo. | • Cubrir dos zonas simultáneas de la sala.<br>• Torso puede cruzar conductos estrechos.<br>• Presionar botones lejanos a la vez. | • Torso es vulnerable y lento en el suelo.<br>• Piernas no puede activar mecanismos altos.<br>• La masa de cada parte es menor ante contrapesos. |
-| **Fusionados** | Torso se acopla físicamente al conector superior de Piernas. Piernas comanda la locomoción física total mientras Torso apunta, dispara el imán y manipula objetos en movimiento. | • Fuerza y masa máxima unificada.<br>• Posibilidad de correr y disparar/lanzar a la vez.<br>• Estabilidad ante corrientes o trampas.<br>• Salto conjunto de gran potencia. | • Un solo foco de presencia espacial.<br>• No pueden cubrir extremos opuestos.<br>• Requiere alta coordinación para no entorpecer el apuntado. |
+| **Separados** | Dos entidades físicas independientes con `Rigidbody` autoritativo en servidor y `NetworkTransform`. Piernas corre, salta y patea; Torso gatea y manipula mecanismos cercanos. | • Cubrir dos zonas simultáneas de la sala.<br>• Pisado múltiple de `WeightPlatform`.<br>• Torso puede ser pateado o catapultado al otro lado de un foso. | • Torso es lento en el suelo y no salta.<br>• Piernas no puede agarrar llaves ni activar palancas manuales.<br>• Menor masa individual. |
+| **Fusionados** | Torso se acopla al `FusionSocket` superior de Piernas (`_networkTransform` del Torso se apaga y sincroniza giro vía `_syncedFusedRotation`). Piernas mueve todo el conjunto mientras Torso apunta 360°, agarra y usa el imán. | • Masa combinada máxima.<br>• Desplazamiento rápido transportando objetos o llaves.<br>• Uso coordinado de la **Catapulta Elástica** y **Puertas Magnéticas Pesadas**. | • Un único punto de presencia espacial.<br>• No pueden activar placas distantes simultáneas sin dejar contrapesos. |
 
 ---
 
-## 🧩 4. Matriz de 10 Interacciones Cooperativas
+## 🧩 4. Mecánicas e Interacciones Cooperativas Clave
 
-Cada sala de prueba explota una o más combinaciones de la siguiente matriz:
-
-1. **La Puerta Pesada:**
-   * *Mecánica:* Torso se cuelga de una manivela de contrapeso o palanca superior y la sostiene; Piernas empuja la compuerta por la base con su fuerza motriz.
-2. **El Botón en Altura:**
-   * *Mecánica:* Piernas patea hacia arriba un bloque pesado o lanza a Torso; Torso en el aire o posado sobre Piernas acciona el botón elevado.
-3. **Objeto Pesado en Rampa:**
-   * *Mecánica:* Piernas bloquea el retroceso del objeto haciendo de calzo/anclaje; Torso lo engancha con el imán para subirlo paso a paso.
-4. **Palanca Combinada:**
-   * *Mecánica:* Torso rota la palanca a una posición angular exacta mientras Piernas presiona un interruptor de pie en el instante en que el mecanismo se alinea.
-5. **El Foso Ancho:**
-   * *Mecánica:* Piernas carga a Torso, toma carrera y patea/catapulta a Torso hacia el otro lado; Torso baja un puente levadizo accionando una cadena.
-6. **El Conducto Estrecho:**
-   * *Mecánica:* Solo Torso puede deslizarse por un tubo de ventilación para desbloquear la puerta principal desde el interior de la sala de control.
-7. **Interruptores Simultáneos Distantes:**
-   * *Mecánica:* Los jugadores deben separarse, colocarse en extremos opuestos del mapa y activar sus respectivos sensores con una ventana de tolerancia menor a 1 segundo.
-8. **Lanzamiento y Patada (Combo Volea):**
-   * *Mecánica:* Torso lanza un cubo metálico al aire; Piernas lo patea en el aire con una patada giratoria para impactar un blanco lejano.
-9. **Magnetismo y Anclaje:**
-   * *Mecánica:* Piernas se ancla firmemente al piso; Torso activa el electroimán a máxima potencia para arrastrar un objeto masivo que, de otro modo, arrastraría al robot hacia el foso.
-10. **El Balancín de Equilibrio:**
-    * *Mecánica:* Una plataforma basculante requiere que Piernas ajuste su distancia al fulcro mientras Torso traslada cargas de un extremo al otro para mantener la estabilidad horizontal.
+1. **Catapulta Elástica Cooperativa (`CatapultMechanism`):** En modo fusionado o separado, Torso sujeta la manija de la catapulta mientras Piernas estira la banda hacia atrás apuntando la parábola (`CatapultTrajectoryVisualizer`) y salta para salir disparados sobre abismos.
+2. **Puerta Magnética Pesada (`HeavyMagneticDoor`):** Torso engancha la compuerta con el rayo magnético mientras la tracción conjunta permite desplazarla antes de que vuelva a cerrarse.
+3. **Paredes Magnéticas (`MagneticWall`):** Piernas camina por muros imantados transportando a Torso fusionado hasta plataformas elevadas, o se divide para operar desde distintas cotas.
+4. **Combo Lanzamiento / Patada Cargada y Dianas (`TargetButton`):** Torso lanza una caja o llave y Piernas usa la patada cargada para romper un `BreakableWall` o golpear un `TargetButton` elevado.
+5. **Placas de Peso (`WeightPlatform`) y Receptáculos (`PuzzleSocket`):** Distribución estratégica de cajas (`GrabbableBox`, `PushableBox`), llaves (`MagneticKey`) y masa de los pilotos para abrir compuertas (`SlidingDoor`) evaluadas mediante árbol `Composite` (`RoomCompletion`).
 
 ---
 
-## 🏛️ 5. Progresión de Niveles (10 Salas de Prueba)
+## 🏛️ 5. Progresión de Niveles
 
-El juego cuenta con un arco de aprendizaje estructurado en tres niveles de complejidad:
+### 5.1 Campaña Jugable Actual en Build (`Room_1` a `Room_5` + `Victory`)
+Actualmente en `EditorBuildSettings.asset` se encuentran construidas e integradas **5 salas completas** encadenadas hacia `Victory.unity`:
 
-### 🟢 Salas Simples (Salas 1 a 4: Fundamentos)
-* **Sala 1: El Despertar:** Movimiento básico de Piernas, agarre simple de Torso, primer botón y salida.
-* **Sala 2: Primera Fusión:** Introducción a la mecánica de Fusión/Separación. Conectar para obtener masa suficiente y abrir una compuerta.
-* **Sala 3: La Patada y la Diana:** Piernas aprende a patear objetos para romper una barrera débil; Torso coloca la llave en el socket.
-* **Sala 4: Magneto-básico:** Torso utiliza el rayo magnético para recuperar una celda de energía a través de una reja infranqueable.
+* **`Room_1` (`Level_1` — Despertar y Catapulta):** Introducción al movimiento asimétrico, `LeverSwitch`, `TargetButton`, doble `SlidingDoor` y cruce de abismo mediante `CatapultMechanism`.
+* **`Room_2` (`Level_2` — Fuerza Magnética y Demolición):** Coordinación de tracción con `HeavyMagneticDoor`, demolición de `BreakableWall` con patada y posicionamiento de `PushableBox` (×2).
+* **`Room_3` (`Level_3` — Sincronía de Pesos):** Resolución multi-placa combinando `WeightPlatform` (×3), `GrabbableBox` (×3), `BreakableWall` y `SlidingDoor` (×3).
+* **`Room_4` (`Level_4` — Paredes Imantadas y Llave Magnética):** Navegación vertical con `MagneticWall` (×2), recuperación e inserción de `MagneticKey` en `PuzzleSocket`, `WeightPlatform` y `BreakableWall`.
+* **`Room_5` (`Level_5` — Prueba Maestra Multi-Muro):** Desafío avanzado con `MagneticWall` (×8), doble circuito de `MagneticKey` (×2) + `PuzzleSocket` (×2), `WeightPlatform`, `GrabbableBox`, `BreakableWall` y triple `SlidingDoor`.
+* **`Victory` (`Victory.unity`):** Cierre celebratorio de campaña con retorno limpio al menú principal.
 
-### 🟡 Salas Intermedias (Salas 5 a 8: Coordinación Asíncrona)
-* **Sala 5: El Abismo y el Puente:** Torso es lanzado por Piernas para cruzar un foso y activar la plataforma móvil.
-* **Sala 6: Doble Conmutador:** Separación obligatoria para coordinar pulsadores sincronizados bajo temporizador.
-* **Sala 7: La Torre Vertical:** Torso trepa andamios para desenganchar poleas mientras Piernas corre en la planta baja para recibir los pesos.
-* **Sala 8: El Calzo Móvil:** Transportar una esfera rodante cuesta arriba mediante patadas de Piernas y retención magnética de Torso.
-
-### 🔴 Salas Avanzadas (Salas 9 y 10: Maestría Dinámica)
-* **Sala 9: El Circuito de Balancines:** Plataformas oscilantes donde el fallo de peso arroja a los jugadores al vacío, requiriendo anclaje de Piernas y reubicación rápida de Torso.
-* **Sala 10: El Reactor:** Gran puzzle de varias fases que combina ventilaciones estrechas, combos de volea (lanzar + patear proyectiles a receptores móviles) y una secuencia final de escape fusionados a toda velocidad.
+### 5.2 Visión Expandida Original (Arco Conceptual de 10 Salas)
+Para futuras iteraciones de contenido (`Room_6` a `Room_10`), se conserva en diseño:
+* **Sala 6 — Doble Conmutador Temporizado:** Uso intensivo de `TimedMechanismCondition` en extremos opuestos.
+* **Sala 7 — La Torre Vertical:** Escalada asimétrica y relevo vertical de cargas.
+* **Sala 8 — El Calzo Móvil:** Transporte cuesta arriba combinando patada cargada y retención magnética.
+* **Sala 9 — Circuito de Balancines:** Equilibrio dinámico sobre `SeeSawPlatform` (componente ya implementado en `Game.Gameplay`).
+* **Sala 10 — El Reactor:** Secuencia final multi-fase combinando todas las mecánicas a contrarreloj.
 
 ---
 
 ## 🎪 6. Filosofía de Diseño y Humor Físico
 
-* **"Fallar es Divertido":** Si Piernas patea mientras Torso intenta encajar una pieza con precisión, la pieza saldrá volando cómicamente contra la pared. Las animaciones ragdoll y los efectos de sonido enfatizan el choque cómico sin penalizar con frustración.
-* **Tolerancia a la Desincronización:** Reaparición instantánea sin reiniciar la progresión global de la sala. Si un jugador cae a un foso, reaparece en el último checkpoint seguro en menos de 1.5 segundos.
-* **Cero Tiempos Muertos:** Cuando un jugador está realizando una tarea especializada, el otro siempre tiene una subtarea activa (sostener, vigilar, posicionarse o preparar el siguiente elemento).
+* **"Fallar es Divertido":** Si Piernas patea mientras Torso intenta encajar una llave con precisión, el objeto o compañero sale despedido cómicamente (`TumbleController` + `ImpactFeedbackSystem`).
+* **Tolerancia Cero a la Frustración:** Caer en un `KillVolume` reaparece al jugador en el último `Checkpoint` activo en ~1.5 segundos (`RespawnCoordinator` con `UniTask`) sin reiniciar los puzzles ya resueltos de la sala.
+* **Accesibilidad Cooperativa:** Soporte para jugar tanto a distancia (**Online**) como compartiendo equipo (**Modo Local**), con cambio de idioma instantáneo (`ES`/`EN`) y reasignación completa de controles.

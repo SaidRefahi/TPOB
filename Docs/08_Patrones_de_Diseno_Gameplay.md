@@ -8,7 +8,7 @@ tags:
   - mermaid
   - exam
 created: 2026-10-06
-updated: 2026-10-06
+updated: 2026-11-24
 ---
 
 # 🎮 Informe Técnico: Patrones de Diseño en el Gameplay Jugable de TPOB
@@ -723,3 +723,12 @@ protected override void Configure(IContainerBuilder builder)
 | **State**              | Controlar el ciclo de vida ordenado de cada sala (`Inactive` ➔ `Active` ➔ `Completed`).  | `RoomController.cs`, `RoomState.cs`                 |
 | **Component**          | Ensamblar habilidades de los robots por composición atómica (Shallow Inheritance).       | `LegsController`, `CapsuleCollider`, `FusionSocket` |
 | **Builder**            | Ensamblar el contenedor de dependencias IoC en cada sala en tiempo de ejecución.         | `RoomLifetimeScope.cs` (`IContainerBuilder`)        |
+
+---
+
+## 🔗 Documentos Relacionados
+- [[00_Index|Centro de Documentación]]
+- [[02_Arquitectura|Informe de Arquitectura de Software]]
+- [[09_Auditoria_Arquitectura_y_UnitTests|Auditoría Arquitectónica, BitPacker y Unit Tests]]
+- [[10_Sistema_Online_y_Arquitectura_de_Red|Sistema Online y Arquitectura de Red]]
+- [[11_Plan_Maestro_y_Guia_Online|Plan Maestro de Optimización Online e Invariantes]]

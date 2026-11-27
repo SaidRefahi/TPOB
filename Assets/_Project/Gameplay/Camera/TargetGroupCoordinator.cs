@@ -90,6 +90,8 @@ namespace Game.Gameplay.Camera
             RebuildMembers();
         }
 
+        private float _nextTargetSearchTime;
+
         private void Update()
         {
             EnsureTargets();
@@ -97,21 +99,35 @@ namespace Game.Gameplay.Camera
             float targetTorsoWeight = _isFused ? _fusedTorsoWeight : _separatedTorsoWeight;
             float targetTorsoRadius = _isFused ? _fusedTorsoRadius : _separatedTorsoRadius;
             float targetLegsRadius = _isFused ? _fusedLegsRadius : _separatedLegsRadius;
+            float targetLegsWeight = _isFused ? _fusedLegsWeight : _separatedLegsWeight;
 
-            _currentTorsoWeight = Mathf.MoveTowards(_currentTorsoWeight, targetTorsoWeight, _transitionSpeed * Time.deltaTime);
-            _currentTorsoRadius = Mathf.MoveTowards(_currentTorsoRadius, targetTorsoRadius, _transitionSpeed * Time.deltaTime);
-            _currentLegsRadius = Mathf.MoveTowards(_currentLegsRadius, targetLegsRadius, _transitionSpeed * Time.deltaTime);
+            float step = _transitionSpeed * Time.deltaTime;
+            _currentTorsoWeight = Mathf.MoveTowards(_currentTorsoWeight, targetTorsoWeight, step);
+            _currentTorsoRadius = Mathf.MoveTowards(_currentTorsoRadius, targetTorsoRadius, step);
+            _currentLegsRadius = Mathf.MoveTowards(_currentLegsRadius, targetLegsRadius, step);
 
             if (_legsMember != null && IsTargetValid(_legsTarget))
             {
-                _legsMember.Weight = _isFused ? _fusedLegsWeight : _separatedLegsWeight;
-                _legsMember.Radius = _currentLegsRadius;
+                if (Mathf.Abs(_legsMember.Weight - targetLegsWeight) > 0.0001f)
+                {
+                    _legsMember.Weight = targetLegsWeight;
+                }
+                if (Mathf.Abs(_legsMember.Radius - _currentLegsRadius) > 0.0001f)
+                {
+                    _legsMember.Radius = _currentLegsRadius;
+                }
             }
 
             if (_torsoMember != null && IsTargetValid(_torsoTarget))
             {
-                _torsoMember.Weight = _currentTorsoWeight;
-                _torsoMember.Radius = _currentTorsoRadius;
+                if (Mathf.Abs(_torsoMember.Weight - _currentTorsoWeight) > 0.0001f)
+                {
+                    _torsoMember.Weight = _currentTorsoWeight;
+                }
+                if (Mathf.Abs(_torsoMember.Radius - _currentTorsoRadius) > 0.0001f)
+                {
+                    _torsoMember.Radius = _currentTorsoRadius;
+                }
             }
         }
 
@@ -129,34 +145,47 @@ namespace Game.Gameplay.Camera
 
         private void EnsureTargets()
         {
-            bool needsRebuild = false;
+            bool legsValid = IsTargetValid(_legsTarget);
+            bool torsoValid = IsTargetValid(_torsoTarget);
 
-            if (!IsTargetValid(_legsTarget))
+            if (!legsValid)
             {
                 _legsTarget = null;
-                var legs = FindFirstObjectByType<LegsController>();
-                if (legs != null && IsTargetValid(legs.transform))
-                {
-                    _legsTarget = legs.transform;
-                }
             }
 
-            if (!IsTargetValid(_torsoTarget))
+            if (!torsoValid)
             {
                 _torsoTarget = null;
-                var torso = FindFirstObjectByType<TorsoController>();
-                if (torso != null && IsTargetValid(torso.transform))
+            }
+
+            if (!legsValid || !torsoValid)
+            {
+                float now = Time.unscaledTime;
+                if (now >= _nextTargetSearchTime)
                 {
-                    _torsoTarget = torso.transform;
+                    _nextTargetSearchTime = now + 0.1f;
+
+                    if (!legsValid)
+                    {
+                        var legs = FindFirstObjectByType<LegsController>();
+                        if (legs != null && IsTargetValid(legs.transform))
+                        {
+                            _legsTarget = legs.transform;
+                        }
+                    }
+
+                    if (!torsoValid)
+                    {
+                        var torso = FindFirstObjectByType<TorsoController>();
+                        if (torso != null && IsTargetValid(torso.transform))
+                        {
+                            _torsoTarget = torso.transform;
+                        }
+                    }
                 }
             }
 
             if (_legsTarget != _cachedLegsTarget || _torsoTarget != _cachedTorsoTarget)
-            {
-                needsRebuild = true;
-            }
-
-            if (needsRebuild)
             {
                 RebuildMembers();
             }

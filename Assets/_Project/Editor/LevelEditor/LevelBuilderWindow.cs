@@ -84,8 +84,15 @@ namespace Game.Editor.LevelEditor
         private int _voidHoleLength = 1;
 
         // Puzzle Linker settings
-        private GameObject _sourceMechanism;
+        private readonly List<GameObject> _sourceMechanisms = new();
         private SlidingDoor _targetDoor;
+        private PuzzleLinkMode _puzzleLinkMode = PuzzleLinkMode.And;
+        private float _puzzleSyncTimeWindow = 3.0f;
+        private bool _puzzleExpireWhileHeld = false;
+        private bool _puzzleInvertSignal = false;
+        private bool _puzzleReplaceExistingLinks = true;
+        private bool _showSceneLinksList = false;
+        private readonly List<ScenePuzzleLinkSummary> _sceneLinkSummaries = new();
 
         // Magnetic Track settings
         private GameObject _customMagneticPrefab;
@@ -686,24 +693,57 @@ namespace Game.Editor.LevelEditor
 
         private void DrawPuzzlesTab()
         {
-            EditorGUILayout.LabelField("<b>Enlazador Rápido de Mecanismos (1-Click Puzzle Linker)</b>", new GUIStyle(EditorStyles.boldLabel) { richText = true });
-            EditorGUILayout.HelpBox("Vincula cualquier Botón, Palanca o Plataforma de Peso a una Puerta Corrediza inyectando automáticamente el trigger.", MessageType.Info);
+            EditorGUILayout.LabelField("<b>Enlazador Multi-Mecanismo (AND / OR / Sincronizado)</b>", new GUIStyle(EditorStyles.boldLabel) { richText = true });
+            EditorGUILayout.HelpBox("Vincula 1 o más Palancas, Botones, Plataformas de Peso, Sockets o Condiciones a una Puerta Corrediza. Las conexiones se guían como gizmos en el SceneView.", MessageType.Info);
 
             EditorGUILayout.Space(4);
             using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
+                EditorGUILayout.LabelField($"<b>Mecanismos Origen ({_sourceMechanisms.Count})</b>", new GUIStyle(EditorStyles.boldLabel) { richText = true });
+
                 using (new EditorGUILayout.HorizontalScope())
                 {
-                    _sourceMechanism = (GameObject)EditorGUILayout.ObjectField("Mecanismo Origen:", _sourceMechanism, typeof(GameObject), true);
-                    if (GUILayout.Button("Usar Selección", GUILayout.Width(100)))
+                    if (GUILayout.Button("+ Agregar Selección", GUILayout.Height(22)))
                     {
-                        if (Selection.activeGameObject != null)
+                        AddSelectedMechanismsToList(replaceExisting: false);
+                    }
+                    if (GUILayout.Button("Reemplazar con Selección", GUILayout.Height(22)))
+                    {
+                        AddSelectedMechanismsToList(replaceExisting: true);
+                    }
+                    if (GUILayout.Button("Limpiar", GUILayout.Width(64), GUILayout.Height(22)))
+                    {
+                        _sourceMechanisms.Clear();
+                    }
+                }
+
+                EditorGUILayout.Space(2);
+                int removeIndex = -1;
+                for (int i = 0; i < _sourceMechanisms.Count; i++)
+                {
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        _sourceMechanisms[i] = (GameObject)EditorGUILayout.ObjectField(_sourceMechanisms[i], typeof(GameObject), true);
+                        string typeTag = PuzzleLinkerService.GetSourceTypeLabel(_sourceMechanisms[i]);
+                        EditorGUILayout.LabelField(typeTag, EditorStyles.miniLabel, GUILayout.Width(96));
+                        if (GUILayout.Button("×", GUILayout.Width(22)))
                         {
-                            _sourceMechanism = Selection.activeGameObject;
+                            removeIndex = i;
                         }
                     }
                 }
 
+                if (removeIndex >= 0)
+                {
+                    _sourceMechanisms.RemoveAt(removeIndex);
+                }
+
+                if (GUILayout.Button("+ Añadir Ranura Manual", GUILayout.Height(20)))
+                {
+                    _sourceMechanisms.Add(null);
+                }
+
+                EditorGUILayout.Space(6);
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     _targetDoor = (SlidingDoor)EditorGUILayout.ObjectField("Puerta Destino:", _targetDoor, typeof(SlidingDoor), true);
@@ -718,14 +758,26 @@ namespace Game.Editor.LevelEditor
                 }
 
                 EditorGUILayout.Space(4);
+                _puzzleLinkMode = (PuzzleLinkMode)EditorGUILayout.EnumPopup("Modo Lógico:", _puzzleLinkMode);
+
+                if (_puzzleLinkMode == PuzzleLinkMode.TimedSync)
+                {
+                    _puzzleSyncTimeWindow = EditorGUILayout.Slider("Ventana de Tiempo (s):", _puzzleSyncTimeWindow, 0.25f, 15.0f);
+                    _puzzleExpireWhileHeld = EditorGUILayout.Toggle("Expira mientras se mantiene:", _puzzleExpireWhileHeld);
+                }
+
+                _puzzleInvertSignal = EditorGUILayout.Toggle("Invertir Señal (Cerrar al activar):", _puzzleInvertSignal);
+                _puzzleReplaceExistingLinks = EditorGUILayout.Toggle("Reemplazar enlace previo en puerta:", _puzzleReplaceExistingLinks);
+
+                EditorGUILayout.Space(6);
                 var origColor = GUI.backgroundColor;
                 GUI.backgroundColor = new Color(0.4f, 0.9f, 0.5f);
-                if (GUILayout.Button("Vincular Mecanismo a Puerta", GUILayout.Height(30)))
+                if (GUILayout.Button("Vincular Mecanismos a Puerta", GUILayout.Height(30)))
                 {
                     LinkPuzzleMechanism();
                 }
 
-                if (GUILayout.Button("Vincular Seleccion Directa (Mecanismo + Puerta)", GUILayout.Height(26)))
+                if (GUILayout.Button("Vincular Selección Directa (N Mecanismos + 1 Puerta)", GUILayout.Height(26)))
                 {
                     LinkDirectSelection();
                 }
@@ -737,6 +789,9 @@ namespace Game.Editor.LevelEditor
                     EditorGUILayout.HelpBox(_lastLinkFeedback, MessageType.Info);
                 }
             }
+
+            EditorGUILayout.Space(8);
+            DrawPuzzleVisualizerPanel();
 
             EditorGUILayout.Space(8);
             EditorGUILayout.LabelField("<b>Generador de Pistas de Pared Magnetica</b>", new GUIStyle(EditorStyles.boldLabel) { richText = true });
@@ -842,56 +897,138 @@ namespace Game.Editor.LevelEditor
             }
         }
 
+        private void DrawPuzzleVisualizerPanel()
+        {
+            EditorGUILayout.LabelField("<b>Visualizador de Conexiones en SceneView (Gizmos)</b>", new GUIStyle(EditorStyles.boldLabel) { richText = true });
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                PuzzleVisualizerMode currentMode = PuzzleConnectionVisualizer.Mode;
+                PuzzleVisualizerMode newMode = (PuzzleVisualizerMode)EditorGUILayout.EnumPopup("Modo de Visualización:", currentMode);
+                if (newMode != currentMode)
+                {
+                    PuzzleConnectionVisualizer.Mode = newMode;
+                }
+
+                bool currentLabels = PuzzleConnectionVisualizer.ShowLabels;
+                bool newLabels = EditorGUILayout.Toggle("Mostrar Etiquetas en SceneView:", currentLabels);
+                if (newLabels != currentLabels)
+                {
+                    PuzzleConnectionVisualizer.ShowLabels = newLabels;
+                }
+
+                EditorGUILayout.Space(2);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    _showSceneLinksList = EditorGUILayout.Foldout(_showSceneLinksList, "Conexiones detectadas en escena", true);
+                    if (GUILayout.Button("Refrescar", GUILayout.Width(80)))
+                    {
+                        PuzzleConnectionVisualizer.InvalidateCache();
+                    }
+                }
+
+                if (_showSceneLinksList)
+                {
+                    PuzzleConnectionVisualizer.CollectSceneSummaries(_sceneLinkSummaries);
+                    if (_sceneLinkSummaries.Count == 0)
+                    {
+                        EditorGUILayout.HelpBox("No se detectaron enlaces de puzzles ni plataformas de salida en la escena activa.", MessageType.None);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < _sceneLinkSummaries.Count; i++)
+                        {
+                            ScenePuzzleLinkSummary summary = _sceneLinkSummaries[i];
+                            using (new EditorGUILayout.HorizontalScope())
+                            {
+                                Color prevColor = GUI.contentColor;
+                                if (summary.HasError) GUI.contentColor = new Color(1f, 0.45f, 0.45f);
+                                EditorGUILayout.LabelField($"{summary.Label} ({summary.Detail})", EditorStyles.miniLabel);
+                                GUI.contentColor = prevColor;
+
+                                if (summary.TargetObject != null && GUILayout.Button("Ver", GUILayout.Width(42)))
+                                {
+                                    Selection.activeObject = summary.TargetObject;
+                                    EditorGUIUtility.PingObject(summary.TargetObject);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private void AddSelectedMechanismsToList(bool replaceExisting)
+        {
+            if (replaceExisting)
+            {
+                _sourceMechanisms.Clear();
+            }
+
+            GameObject[] selected = Selection.gameObjects;
+            if (selected == null || selected.Length == 0)
+            {
+                _lastLinkFeedback = "[Aviso] No hay objetos seleccionados en la Jerarquía o Escena.";
+                return;
+            }
+
+            int added = 0;
+            for (int i = 0; i < selected.Length; i++)
+            {
+                GameObject go = selected[i];
+                if (go == null) continue;
+                if (go.GetComponentInChildren<SlidingDoor>(true) != null) continue;
+
+                if (PuzzleLinkerService.IsSupportedSource(go) && !_sourceMechanisms.Contains(go))
+                {
+                    _sourceMechanisms.Add(go);
+                    added++;
+                }
+            }
+
+            _lastLinkFeedback = added > 0
+                ? $"Se agregaron {added} mecanismo(s) a la lista."
+                : "[Aviso] Ninguno de los objetos seleccionados implementa IInteractableMechanism, PuzzleSocket o ConditionBase.";
+        }
+
         private void LinkPuzzleMechanism()
         {
-            if (_sourceMechanism == null)
-            {
-                _lastLinkFeedback = "[Aviso] Asigna o selecciona el mecanismo de origen (ej. Botón Diana, Palanca, Placa de Peso).";
-                Debug.LogWarning("[LevelBuilder] " + _lastLinkFeedback);
-                return;
-            }
+            Transform parentRoot = _activeLevel != null ? _activeLevel.transform : null;
+            var options = new PuzzleLinkOptions(
+                _puzzleLinkMode,
+                _puzzleSyncTimeWindow,
+                _puzzleExpireWhileHeld,
+                _puzzleInvertSignal,
+                _puzzleReplaceExistingLinks,
+                parentRoot);
 
-            if (_targetDoor == null)
-            {
-                _lastLinkFeedback = "[Aviso] Asigna o selecciona la puerta corredera de destino.";
-                Debug.LogWarning("[LevelBuilder] " + _lastLinkFeedback);
-                return;
-            }
+            PuzzleLinkResult result = PuzzleLinkerService.LinkMechanismsToDoor(_sourceMechanisms, _targetDoor, options);
+            _lastLinkFeedback = result.Message;
 
-            EnsureActiveLevel();
-            _activeLevel.ConfigurePuzzleLinker(_sourceMechanism, _targetDoor);
-            _activeLevel.LinkMechanismToDoor();
-            _lastLinkFeedback = $"[Exito] Vinculado correctamente: '{_sourceMechanism.name}' -> '{_targetDoor.name}'.";
+            if (!result.Success)
+            {
+                Debug.LogWarning("[LevelBuilder] " + result.Message);
+            }
+            else
+            {
+                Debug.Log("[LevelBuilder] " + result.Message);
+            }
         }
 
         private void LinkDirectSelection()
         {
-            var gos = Selection.gameObjects;
-            GameObject mechGo = null;
-            SlidingDoor door = null;
-
-            for (int i = 0; i < gos.Length; i++)
+            PuzzleLinkerService.ExtractSelection(Selection.gameObjects, _sourceMechanisms, out SlidingDoor detectedDoor);
+            if (detectedDoor != null)
             {
-                var g = gos[i];
-                if (mechGo == null && g.GetComponentInChildren<Game.Core.Interfaces.IInteractableMechanism>() != null)
-                {
-                    mechGo = g;
-                }
-                if (door == null && g.GetComponentInChildren<SlidingDoor>() != null)
-                {
-                    door = g.GetComponentInChildren<SlidingDoor>();
-                }
+                _targetDoor = detectedDoor;
             }
 
-            if (mechGo != null && door != null)
+            if (_sourceMechanisms.Count > 0 && _targetDoor != null)
             {
-                _sourceMechanism = mechGo;
-                _targetDoor = door;
                 LinkPuzzleMechanism();
             }
             else
             {
-                _lastLinkFeedback = "[Aviso] Selecciona en la Jerarquia tanto el Mecanismo como la Puerta Corrediza (con Ctrl/Shift + Clic).";
+                _lastLinkFeedback = "[Aviso] Selecciona en la Jerarquía 1 o más Mecanismos y 1 Puerta Corrediza (con Ctrl/Shift + Clic).";
             }
         }
 
@@ -2453,11 +2590,7 @@ namespace Game.Editor.LevelEditor
             exitCol.isTrigger = true;
             exitCol.size = new Vector3(8f, 4f, 6f);
 
-            var exitComp = exitTriggerGo.AddComponent<RoomExitTrigger>();
-            var exitSo = new SerializedObject(exitComp);
-            exitSo.FindProperty("_exitDoor").objectReferenceValue = exitDoor;
-            exitSo.FindProperty("_requireDoorOpened").boolValue = true;
-            exitSo.ApplyModifiedPropertiesWithoutUndo();
+            exitTriggerGo.AddComponent<RoomExitTrigger>();
 
             CreateLightSpot(exitTriggerGo.transform, new Vector3(0f, 6f, 0f), Vector3.down, new Color(0.2f, 1f, 0.4f), 3.0f, 12f, 65f);
         }

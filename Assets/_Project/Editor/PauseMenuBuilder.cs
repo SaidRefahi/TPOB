@@ -88,30 +88,50 @@ namespace Game.Editor
                 netManagerGo.transform.SetParent(null);
             }
 
-            // Eliminar transportes UDP duplicados o erróneos para garantizar PurrTransport
-            var oldUdps = netManagerGo.GetComponents<UDPTransport>();
-            for (int i = 0; i < oldUdps.Length; i++)
+            var localTransports = netManagerGo.GetComponents<LocalTransport>();
+            LocalTransport localTransport = localTransports.Length > 0 ? localTransports[0] : netManagerGo.AddComponent<LocalTransport>();
+            for (int i = 1; i < localTransports.Length; i++)
             {
-                Object.DestroyImmediate(oldUdps[i]);
+                Object.DestroyImmediate(localTransports[i]);
             }
 
             var purrTransports = netManagerGo.GetComponents<PurrTransport>();
-            PurrTransport mainTransport;
-            if (purrTransports.Length == 0)
+            PurrTransport mainTransport = purrTransports.Length > 0 ? purrTransports[0] : netManagerGo.AddComponent<PurrTransport>();
+            for (int i = 1; i < purrTransports.Length; i++)
             {
-                mainTransport = netManagerGo.AddComponent<PurrTransport>();
-            }
-            else
-            {
-                mainTransport = purrTransports[0];
-                for (int i = 1; i < purrTransports.Length; i++)
-                {
-                    Object.DestroyImmediate(purrTransports[i]);
-                }
+                Object.DestroyImmediate(purrTransports[i]);
             }
 
             mainTransport.masterServer = "https://purrtransport.purrservers.com/";
             mainTransport.attemptDirectConnection = true;
+            mainTransport.SetServer(default);
+
+            var udpTransports = netManagerGo.GetComponents<UDPTransport>();
+            UDPTransport udpTransport = udpTransports.Length > 0 ? udpTransports[0] : netManagerGo.AddComponent<UDPTransport>();
+            for (int i = 1; i < udpTransports.Length; i++)
+            {
+                Object.DestroyImmediate(udpTransports[i]);
+            }
+            if (udpTransport.serverPort == 0) udpTransport.serverPort = 5000;
+            if (string.IsNullOrEmpty(udpTransport.address)) udpTransport.address = "127.0.0.1";
+
+            var compositeTransports = netManagerGo.GetComponents<CompositeTransport>();
+            CompositeTransport compositeTransport = compositeTransports.Length > 0 ? compositeTransports[0] : netManagerGo.AddComponent<CompositeTransport>();
+            for (int i = 1; i < compositeTransports.Length; i++)
+            {
+                Object.DestroyImmediate(compositeTransports[i]);
+            }
+
+            var compositeSo = new SerializedObject(compositeTransport);
+            var transportsProp = compositeSo.FindProperty("_transports");
+            if (transportsProp != null)
+            {
+                transportsProp.arraySize = 3;
+                transportsProp.GetArrayElementAtIndex(0).objectReferenceValue = localTransport;
+                transportsProp.GetArrayElementAtIndex(1).objectReferenceValue = mainTransport;
+                transportsProp.GetArrayElementAtIndex(2).objectReferenceValue = udpTransport;
+            }
+            compositeSo.ApplyModifiedPropertiesWithoutUndo();
 
             var rules = AssetDatabase.LoadAssetAtPath<NetworkRules>("Assets/PurrNet/Defaults/NetworkRules/ServerStrict.asset");
             var visibility = AssetDatabase.LoadAssetAtPath<NetworkVisibilityRuleSet>("Assets/PurrNet/Defaults/VisibilitySets/AlwaysVisible.asset");
@@ -122,7 +142,10 @@ namespace Game.Editor
             if (visibility != null) netManagerSo.FindProperty("_visibilityRules").objectReferenceValue = visibility;
             if (netPrefabs != null) netManagerSo.FindProperty("_networkPrefabs").objectReferenceValue = netPrefabs;
             netManagerSo.FindProperty("_dontDestroyOnLoad").boolValue = true;
-            netManagerSo.FindProperty("_transport").objectReferenceValue = mainTransport;
+            netManagerSo.FindProperty("_transport").objectReferenceValue = compositeTransport;
+
+            var tickRateProp = netManagerSo.FindProperty("_tickRate");
+            if (tickRateProp != null) tickRateProp.intValue = 50;
 
             var clientFlagsProp = netManagerSo.FindProperty("_startClientFlags");
             if (clientFlagsProp != null) clientFlagsProp.intValue = 0;
@@ -540,8 +563,21 @@ namespace Game.Editor
 
         public static void EnsureEventSystem()
         {
-            var eventSystem = Object.FindFirstObjectByType<EventSystem>();
-            if (eventSystem == null)
+            var allSystems = Object.FindObjectsByType<EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            EventSystem eventSystem = null;
+
+            if (allSystems.Length > 0)
+            {
+                eventSystem = allSystems[0];
+                for (int i = 1; i < allSystems.Length; i++)
+                {
+                    if (allSystems[i] != null)
+                    {
+                        SafeDestroyObject(allSystems[i].gameObject, useUndo: true);
+                    }
+                }
+            }
+            else
             {
                 var esGo = new GameObject("EventSystem");
                 eventSystem = esGo.AddComponent<EventSystem>();
@@ -551,7 +587,7 @@ namespace Game.Editor
             var legacyModule = eventSystem.GetComponent<StandaloneInputModule>();
             if (legacyModule != null)
             {
-                Object.DestroyImmediate(legacyModule);
+                Undo.DestroyObjectImmediate(legacyModule);
             }
 
             var inputModule = eventSystem.GetComponent<InputSystemUIInputModule>();
@@ -577,6 +613,73 @@ namespace Game.Editor
             {
                 eventSystem.gameObject.AddComponent<UIInputModuleFixer>();
             }
+        }
+
+        private static void SafeDestroyObject(GameObject target, bool useUndo = false)
+        {
+            if (target == null) return;
+
+            if (Selection.activeGameObject == target || (Selection.objects != null && System.Array.IndexOf(Selection.objects, target) >= 0))
+            {
+                Selection.activeGameObject = null;
+                Selection.objects = System.Array.Empty<Object>();
+            }
+
+            if (useUndo)
+            {
+                Undo.DestroyObjectImmediate(target);
+            }
+            else
+            {
+                Object.DestroyImmediate(target);
+            }
+        }
+
+        [MenuItem("TPOB/Tools/Sanitize Room Scenes (Remove Duplicate EventSystems)", priority = 106)]
+        public static void SanitizeRoomScenesEventSystems()
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+            {
+                return;
+            }
+
+            string originalScenePath = SceneManager.GetActiveScene().path;
+            string[] sceneGuids = AssetDatabase.FindAssets("t:Scene", new[] { "Assets/_Project/Scenes" });
+            int cleanedCount = 0;
+
+            foreach (string guid in sceneGuids)
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path) || path.EndsWith("Boot.unity"))
+                {
+                    continue;
+                }
+
+                var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                var systems = Object.FindObjectsByType<EventSystem>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+                if (systems.Length > 0)
+                {
+                    for (int i = 0; i < systems.Length; i++)
+                    {
+                        if (systems[i] != null)
+                        {
+                            SafeDestroyObject(systems[i].gameObject);
+                            cleanedCount++;
+                        }
+                    }
+                    EditorSceneManager.MarkSceneDirty(scene);
+                    EditorSceneManager.SaveScene(scene, path);
+                }
+            }
+
+            AssetDatabase.SaveAssets();
+
+            if (!string.IsNullOrEmpty(originalScenePath))
+            {
+                EditorSceneManager.OpenScene(originalScenePath, OpenSceneMode.Single);
+            }
+
+            Debug.Log($"<color=green>[TPOB] Escenas saneadas. Se eliminaron {cleanedCount} EventSystems duplicados fuera de Boot.unity.</color>");
         }
 
         private static void EnsureDirectory(string path)

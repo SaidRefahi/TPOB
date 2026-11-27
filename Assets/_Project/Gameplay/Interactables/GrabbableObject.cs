@@ -27,11 +27,24 @@ namespace Game.Gameplay.Interactables
         protected override void OnSpawned()
         {
             base.OnSpawned();
+            ConfigureRigidbodyAuthority();
+        }
 
-            if (_rigidbody != null)
+        private void ConfigureRigidbodyAuthority()
+        {
+            if (_rigidbody == null)
             {
-                _rigidbody.isKinematic = !isServer || IsGrabbed;
+                return;
             }
+
+            bool isDynamicServer = !IsGrabbed && (!isSpawned || isServer);
+            _rigidbody.isKinematic = !isDynamicServer;
+            _rigidbody.interpolation = isDynamicServer
+                ? RigidbodyInterpolation.Interpolate
+                : RigidbodyInterpolation.None;
+            _rigidbody.collisionDetectionMode = isDynamicServer
+                ? CollisionDetectionMode.ContinuousDynamic
+                : CollisionDetectionMode.ContinuousSpeculative;
         }
 
         private void Awake()
@@ -46,9 +59,9 @@ namespace Game.Gameplay.Interactables
 
         private void Start()
         {
-            if (!isSpawned && _rigidbody != null)
+            if (!isSpawned)
             {
-                _rigidbody.isKinematic = false;
+                ConfigureRigidbodyAuthority();
             }
         }
 
@@ -66,7 +79,7 @@ namespace Game.Gameplay.Interactables
                     _rigidbody.linearVelocity = Vector3.zero;
                     _rigidbody.angularVelocity = Vector3.zero;
                 }
-                _rigidbody.isKinematic = true;
+                ConfigureRigidbodyAuthority();
             }
 
             if (_holdSocket != null)
@@ -88,9 +101,9 @@ namespace Game.Gameplay.Interactables
 
             if (_rigidbody != null)
             {
-                bool canSimulate = !isSpawned || isServer;
-                _rigidbody.isKinematic = !canSimulate;
+                ConfigureRigidbodyAuthority();
 
+                bool canSimulate = !isSpawned || isServer;
                 if (canSimulate && !_rigidbody.isKinematic)
                 {
                     _rigidbody.linearVelocity = throwVelocity;
@@ -107,10 +120,7 @@ namespace Game.Gameplay.Interactables
         private void SyncGrabStateObserversRpc(bool isGrabbed)
         {
             IsGrabbed = isGrabbed;
-            if (_rigidbody != null)
-            {
-                _rigidbody.isKinematic = !isServer || isGrabbed;
-            }
+            ConfigureRigidbodyAuthority();
         }
 
         private void FixedUpdate()

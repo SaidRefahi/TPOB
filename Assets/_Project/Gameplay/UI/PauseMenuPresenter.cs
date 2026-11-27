@@ -37,6 +37,7 @@ namespace Game.Gameplay.UI
         {
             if (_instance != null && _instance != this)
             {
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -233,13 +234,7 @@ namespace Game.Gameplay.UI
 
         private void Update()
         {
-            var activeScene = SceneManager.GetActiveScene().name;
-            if (activeScene == "Boot" || activeScene == "MainMenu")
-            {
-                return;
-            }
-
-            // Listen for Escape key or Gamepad Start
+            // Listen for Escape key or Gamepad Start first (avoids native Scene.name string allocation every frame!)
             var keyboard = Keyboard.current;
             var gamepad = Gamepad.current;
 
@@ -254,6 +249,12 @@ namespace Game.Gameplay.UI
             // Only permit pausing during InGame or Paused state
             if (_gameManager == null || 
                 (_gameManager.CurrentState != GameState.InGame && _gameManager.CurrentState != GameState.Paused))
+            {
+                return;
+            }
+
+            var activeScene = SceneManager.GetActiveScene().name;
+            if (activeScene == "Boot" || activeScene == "MainMenu")
             {
                 return;
             }

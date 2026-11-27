@@ -21,6 +21,8 @@ namespace Game.Core.Packing
             RegisterPlayerRole();
             RegisterGameState();
             RegisterDeathCause();
+            RegisterAudioCue();
+            RegisterMusicTrack();
         }
 
         private static void RegisterRoomState()
@@ -32,14 +34,12 @@ namespace Game.Core.Packing
 
         private static void WriteRoomState(BitPacker packer, RoomState value)
         {
-            PackIntegers.Write(packer, (int)value);
+            packer.WriteBits((ulong)(int)value, 3);
         }
 
         private static void ReadRoomState(BitPacker packer, ref RoomState value)
         {
-            int val = 0;
-            PackIntegers.Read(packer, ref val);
-            value = (RoomState)val;
+            value = (RoomState)(int)packer.ReadBits(3);
         }
 
         private static void RegisterPlayerRole()
@@ -51,14 +51,12 @@ namespace Game.Core.Packing
 
         private static void WritePlayerRole(BitPacker packer, PlayerRole value)
         {
-            PackIntegers.Write(packer, (int)value);
+            packer.WriteBits((ulong)(int)value, 3);
         }
 
         private static void ReadPlayerRole(BitPacker packer, ref PlayerRole value)
         {
-            int val = 0;
-            PackIntegers.Read(packer, ref val);
-            value = (PlayerRole)val;
+            value = (PlayerRole)(int)packer.ReadBits(3);
         }
 
         private static void RegisterGameState()
@@ -70,14 +68,12 @@ namespace Game.Core.Packing
 
         private static void WriteGameState(BitPacker packer, GameState value)
         {
-            PackIntegers.Write(packer, (int)value);
+            packer.WriteBits((ulong)(int)value, 3);
         }
 
         private static void ReadGameState(BitPacker packer, ref GameState value)
         {
-            int val = 0;
-            PackIntegers.Read(packer, ref val);
-            value = (GameState)val;
+            value = (GameState)(int)packer.ReadBits(3);
         }
 
         private static void RegisterDeathCause()
@@ -89,14 +85,46 @@ namespace Game.Core.Packing
 
         private static void WriteDeathCause(BitPacker packer, DeathCause value)
         {
-            PackIntegers.Write(packer, (int)value);
+            packer.WriteBits((ulong)(int)value, 3);
         }
 
         private static void ReadDeathCause(BitPacker packer, ref DeathCause value)
         {
-            int val = 0;
-            PackIntegers.Read(packer, ref val);
-            value = (DeathCause)val;
+            value = (DeathCause)(int)packer.ReadBits(3);
+        }
+
+        private static void RegisterAudioCue()
+        {
+            Hasher.PrepareType(typeof(AudioCue));
+            Packer<AudioCue>.RegisterWriter(WriteAudioCue);
+            Packer<AudioCue>.RegisterReader(ReadAudioCue);
+        }
+
+        private static void WriteAudioCue(BitPacker packer, AudioCue value)
+        {
+            packer.WriteBits((byte)value, 5);
+        }
+
+        private static void ReadAudioCue(BitPacker packer, ref AudioCue value)
+        {
+            value = (AudioCue)(byte)packer.ReadBits(5);
+        }
+
+        private static void RegisterMusicTrack()
+        {
+            Hasher.PrepareType(typeof(MusicTrack));
+            Packer<MusicTrack>.RegisterWriter(WriteMusicTrack);
+            Packer<MusicTrack>.RegisterReader(ReadMusicTrack);
+        }
+
+        private static void WriteMusicTrack(BitPacker packer, MusicTrack value)
+        {
+            packer.WriteBits((ulong)(int)value, 3);
+        }
+
+        private static void ReadMusicTrack(BitPacker packer, ref MusicTrack value)
+        {
+            value = (MusicTrack)(int)packer.ReadBits(3);
         }
     }
 }

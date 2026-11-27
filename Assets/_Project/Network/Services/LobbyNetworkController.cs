@@ -2,6 +2,7 @@ using System;
 using Cysharp.Threading.Tasks;
 using Game.Core.Enums;
 using Game.Core.Interfaces;
+using Game.Core.Structs;
 using Game.Network.Scopes;
 using PurrNet;
 using TriInspector;
@@ -69,6 +70,11 @@ namespace Game.Network.Services
         protected override void OnSpawned()
         {
             base.OnSpawned();
+
+            if (!isServer)
+            {
+                Game.Network.Injection.NetworkPrefabInjector.TryInjectFromActiveScope(gameObject);
+            }
 
             ResolveDependenciesIfNeeded();
             _lobbyService?.BindNetworkController(this);
@@ -409,7 +415,8 @@ namespace Game.Network.Services
 
         private void BroadcastLobbyState()
         {
-            SyncLobbyStateObserversRpc(_legsPlayerId, _legsReady, _torsoPlayerId, _torsoReady, _selectedRoomIndex);
+            var packet = new LobbyStatePacket(_legsPlayerId, _legsReady, _torsoPlayerId, _torsoReady, _selectedRoomIndex);
+            SyncLobbyStateObserversRpc(packet);
         }
 
         #endregion
@@ -417,8 +424,14 @@ namespace Game.Network.Services
         #region ObserversRpc
 
         [ObserversRpc(runLocally: true, bufferLast: true)]
-        private void SyncLobbyStateObserversRpc(int legsId, bool legsReady, int torsoId, bool torsoReady, int selectedRoomIndex)
+        private void SyncLobbyStateObserversRpc(LobbyStatePacket state)
         {
+            int legsId = state.LegsPlayerId;
+            bool legsReady = state.LegsReady;
+            int torsoId = state.TorsoPlayerId;
+            bool torsoReady = state.TorsoReady;
+            int selectedRoomIndex = state.SelectedRoomIndex;
+
             _legsPlayerId = legsId;
             _legsReady = legsReady;
             _torsoPlayerId = torsoId;

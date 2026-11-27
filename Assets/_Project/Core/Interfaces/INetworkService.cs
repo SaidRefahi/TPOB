@@ -12,6 +12,8 @@ namespace Game.Core.Interfaces
         string ServerAddress { get; set; }
         ushort ServerPort { get; set; }
         string RoomName { get; set; }
+        string ConnectionRouteSummary { get; }
+        int CurrentPingMs { get; }
 
         event Action OnConnected;
         event Action OnDisconnected;

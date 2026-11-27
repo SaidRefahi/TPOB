@@ -116,6 +116,7 @@ namespace Game.Gameplay.Camera
             Shader.SetGlobalVector(Player2PosId, Vector4.zero);
             Shader.SetGlobalVector(CutoutParamsId, Vector4.zero);
             Shader.SetGlobalVector(PlayerFloorYId, Vector4.zero);
+            _hasSentGlobals = false;
         }
 
         private void OnDestroy()
@@ -188,11 +189,42 @@ namespace Game.Gameplay.Camera
             _currentPos1 = targetPos1;
             _currentPos2 = targetPos2;
 
-            Shader.SetGlobalVector(Player1PosId, new Vector4(_currentPos1.x, _currentPos1.y, _currentPos1.z, _currentRadius1));
-            Shader.SetGlobalVector(Player2PosId, new Vector4(_currentPos2.x, _currentPos2.y, _currentPos2.z, _currentRadius2));
-            Shader.SetGlobalVector(CutoutParamsId, new Vector4(_softness, _minAlpha, _ceilingRadiusMultiplier, _coneTaper));
-            Shader.SetGlobalVector(PlayerFloorYId, new Vector4(player1MinY, player2MinY, _backWallCutoffMargin, _floorProtectionMargin));
+            Vector4 p1Vec = new Vector4(_currentPos1.x, _currentPos1.y, _currentPos1.z, _currentRadius1);
+            if (!_hasSentGlobals || (p1Vec - _lastSentPlayer1Vec).sqrMagnitude > 0.000001f)
+            {
+                _lastSentPlayer1Vec = p1Vec;
+                Shader.SetGlobalVector(Player1PosId, p1Vec);
+            }
+
+            Vector4 p2Vec = new Vector4(_currentPos2.x, _currentPos2.y, _currentPos2.z, _currentRadius2);
+            if (!_hasSentGlobals || (p2Vec - _lastSentPlayer2Vec).sqrMagnitude > 0.000001f)
+            {
+                _lastSentPlayer2Vec = p2Vec;
+                Shader.SetGlobalVector(Player2PosId, p2Vec);
+            }
+
+            Vector4 cutoutVec = new Vector4(_softness, _minAlpha, _ceilingRadiusMultiplier, _coneTaper);
+            if (!_hasSentGlobals || (cutoutVec - _lastSentCutoutVec).sqrMagnitude > 0.000001f)
+            {
+                _lastSentCutoutVec = cutoutVec;
+                Shader.SetGlobalVector(CutoutParamsId, cutoutVec);
+            }
+
+            Vector4 floorYVec = new Vector4(player1MinY, player2MinY, _backWallCutoffMargin, _floorProtectionMargin);
+            if (!_hasSentGlobals || (floorYVec - _lastSentFloorYVec).sqrMagnitude > 0.000001f)
+            {
+                _lastSentFloorYVec = floorYVec;
+                Shader.SetGlobalVector(PlayerFloorYId, floorYVec);
+            }
+
+            _hasSentGlobals = true;
         }
+
+        private bool _hasSentGlobals;
+        private Vector4 _lastSentPlayer1Vec;
+        private Vector4 _lastSentPlayer2Vec;
+        private Vector4 _lastSentCutoutVec;
+        private Vector4 _lastSentFloorYVec;
 
         [Button("Actualizar Materiales de Techos y Paredes en Escena")]
         public void UpgradeSceneOccluders()

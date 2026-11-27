@@ -1,3 +1,4 @@
+using System;
 using Game.Gameplay.Player.Legs;
 using Game.Gameplay.Player.Torso;
 using UnityEngine;
@@ -11,6 +12,8 @@ namespace Game.Gameplay.Player.Robot
         public FusionSocket Socket { get; }
         public Rigidbody LegsRigidbody { get; }
         public Rigidbody TorsoRigidbody { get; }
+        public Collider[] LegsColliders { get; }
+        public Collider[] TorsoColliders { get; }
         public float LegsBaseMass { get; }
         public float TorsoBaseMass { get; }
         public bool IsServer { get; }
@@ -23,13 +26,17 @@ namespace Game.Gameplay.Player.Robot
             Rigidbody torsoRigidbody,
             float legsBaseMass,
             float torsoBaseMass,
-            bool isServer)
+            bool isServer,
+            Collider[] legsColliders = null,
+            Collider[] torsoColliders = null)
         {
             Legs = legs;
             Torso = torso;
             Socket = socket;
             LegsRigidbody = legsRigidbody;
             TorsoRigidbody = torsoRigidbody;
+            LegsColliders = legsColliders ?? Array.Empty<Collider>();
+            TorsoColliders = torsoColliders ?? Array.Empty<Collider>();
             LegsBaseMass = legsBaseMass;
             TorsoBaseMass = torsoBaseMass;
             IsServer = isServer;

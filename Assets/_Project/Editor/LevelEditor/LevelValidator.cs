@@ -197,6 +197,38 @@ namespace Game.Editor.LevelEditor
                 }
             }
 
+            var connectors = Object.FindObjectsByType<DoorMechanismConnector>(FindObjectsSortMode.None);
+            for (int i = 0; i < connectors.Length; i++)
+            {
+                var conn = connectors[i];
+                if (conn.TriggerCondition == null)
+                {
+                    report.Warnings.Add($"[Mechanics] DoorMechanismConnector en '{conn.name}' no tiene TriggerCondition asignada.");
+                }
+                if (conn.TargetDoor == null)
+                {
+                    report.Warnings.Add($"[Mechanics] DoorMechanismConnector en '{conn.name}' no tiene TargetDoor asignada.");
+                }
+            }
+
+            var andConditions = Object.FindObjectsByType<Game.Gameplay.Rooms.Conditions.AndCondition>(FindObjectsSortMode.None);
+            for (int i = 0; i < andConditions.Length; i++)
+            {
+                ValidateCompositeCondition("AndCondition", andConditions[i].name, andConditions[i].Conditions, report);
+            }
+
+            var orConditions = Object.FindObjectsByType<Game.Gameplay.Rooms.Conditions.OrCondition>(FindObjectsSortMode.None);
+            for (int i = 0; i < orConditions.Length; i++)
+            {
+                ValidateCompositeCondition("OrCondition", orConditions[i].name, orConditions[i].Conditions, report);
+            }
+
+            var timedConditions = Object.FindObjectsByType<Game.Gameplay.Rooms.Conditions.TimedMechanismCondition>(FindObjectsSortMode.None);
+            for (int i = 0; i < timedConditions.Length; i++)
+            {
+                ValidateCompositeCondition("TimedMechanismCondition", timedConditions[i].name, timedConditions[i].Conditions, report);
+            }
+
             var catapults = Object.FindObjectsByType<CatapultMechanism>(FindObjectsSortMode.None);
             if (catapults.Length == 0)
             {
@@ -211,9 +243,30 @@ namespace Game.Editor.LevelEditor
             for (int i = 0; i < conditions.Length; i++)
             {
                 var cond = conditions[i];
-                if (!cond.IsSatisfied && cond.name.Contains("Missing"))
+                if (cond.MechanismTarget == null)
                 {
-                    report.Warnings.Add($"[Mechanics] MechanismCondition '{cond.name}' tiene configuración incompleta.");
+                    report.Warnings.Add($"[Mechanics] MechanismCondition '{cond.name}' no tiene MechanismTarget asignado.");
+                }
+            }
+        }
+
+        private static void ValidateCompositeCondition(
+            string typeName,
+            string objectName,
+            IReadOnlyList<Game.Gameplay.Rooms.Conditions.ConditionBase> subConditions,
+            ValidationReport report)
+        {
+            if (subConditions == null || subConditions.Count == 0)
+            {
+                report.Warnings.Add($"[Mechanics] {typeName} '{objectName}' no tiene sub-condiciones configuradas.");
+                return;
+            }
+
+            for (int i = 0; i < subConditions.Count; i++)
+            {
+                if (subConditions[i] == null)
+                {
+                    report.Warnings.Add($"[Mechanics] {typeName} '{objectName}' tiene una sub-condición nula en índice {i}.");
                 }
             }
         }

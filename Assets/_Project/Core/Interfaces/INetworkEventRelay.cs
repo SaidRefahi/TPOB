@@ -4,6 +4,7 @@ namespace Game.Core.Interfaces
 {
     public interface INetworkEventRelay
     {
+        bool IsRelayingFromNetwork { get; }
         void BroadcastPlayerDied(PlayerDiedEvent evt);
         void BroadcastPlayerRespawned(PlayerRespawnedEvent evt);
         void BroadcastRoomCompleted(RoomCompletedEvent evt);

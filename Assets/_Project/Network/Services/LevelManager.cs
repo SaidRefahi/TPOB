@@ -89,10 +89,18 @@ namespace Game.Network.Services
             IsLoading = true;
             string sceneName = _roomScenes[roomIndex];
             int previousIndex = CurrentRoomIndex;
+            bool succeeded = false;
+            CancellationTokenSource linkedCts = null;
 
             try
             {
-                var cancelToken = this.GetCancellationTokenOnDestroy();
+                CancellationToken destroyToken = this.GetCancellationTokenOnDestroy();
+                CancellationToken cancelToken = destroyToken;
+                if (ct.CanBeCanceled)
+                {
+                    linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, destroyToken);
+                    cancelToken = linkedCts.Token;
+                }
 
                 if (_networkService != null && _networkService.IsServer)
                 {
@@ -109,6 +117,7 @@ namespace Game.Network.Services
                 }
 
                 CurrentRoomIndex = roomIndex;
+                succeeded = true;
             }
             catch (OperationCanceledException)
             {
@@ -120,7 +129,16 @@ namespace Game.Network.Services
             }
             finally
             {
+                if (linkedCts != null)
+                {
+                    linkedCts.Dispose();
+                }
                 IsLoading = false;
+            }
+
+            if (!succeeded)
+            {
+                return;
             }
 
             if (previousIndex >= 0 && previousIndex < _roomScenes.Length)
@@ -218,13 +236,18 @@ namespace Game.Network.Services
 
         private void HandleSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            // Verifies if the loaded scene is one of our registered rooms
+            // When LoadRoomAsync is actively orchestrating the transition, it handles state and events directly
+            if (IsLoading)
+            {
+                return;
+            }
+
+            // Verifies if the loaded scene is one of our registered rooms (e.g., remote client scene sync)
             for (int i = 0; i < _roomScenes.Length; i++)
             {
                 if (_roomScenes[i] == scene.name)
                 {
                     CurrentRoomIndex = i;
-                    IsLoading = false;
                     OnRoomLoaded?.Invoke(i, scene.name);
                     _gameManager?.ChangeState(GameState.InGame);
                     break;
@@ -234,6 +257,11 @@ namespace Game.Network.Services
 
         private void HandleSceneUnloaded(Scene scene)
         {
+            if (IsLoading)
+            {
+                return;
+            }
+
             for (int i = 0; i < _roomScenes.Length; i++)
             {
                 if (_roomScenes[i] == scene.name)

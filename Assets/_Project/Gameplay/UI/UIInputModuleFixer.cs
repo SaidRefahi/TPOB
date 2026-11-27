@@ -17,6 +17,97 @@ namespace Game.Gameplay.UI
 
         public static UIInputModuleFixer Instance => _instance;
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        private static void EnsureEventSystemAfterSceneLoad()
+        {
+            if (_instance != null) return;
+
+            var existing = Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(
+                FindObjectsInactive.Include,
+                FindObjectsSortMode.None
+            );
+
+            if (existing.Length > 0)
+            {
+                var primary = existing[0];
+                if (!primary.gameObject.activeSelf)
+                {
+                    primary.gameObject.SetActive(true);
+                }
+                primary.enabled = true;
+
+                if (!primary.TryGetComponent<UIInputModuleFixer>(out var fixer))
+                {
+                    fixer = primary.gameObject.AddComponent<UIInputModuleFixer>();
+                }
+                _instance = fixer;
+
+                DeduplicateEventSystems(primary, existing);
+                fixer.EnsureValidUIInput();
+                fixer.EnsureCursorVisible();
+            }
+            else
+            {
+                CreateCanonicalEventSystem();
+            }
+        }
+
+        private static UnityEngine.EventSystems.EventSystem CreateCanonicalEventSystem()
+        {
+            var esGo = new GameObject("EventSystem");
+            esGo.SetActive(false);
+            var eventSystem = esGo.AddComponent<UnityEngine.EventSystems.EventSystem>();
+            var inputModule = esGo.AddComponent<InputSystemUIInputModule>();
+            try { inputModule.AssignDefaultActions(); } catch { }
+            _instance = esGo.AddComponent<UIInputModuleFixer>();
+            esGo.SetActive(true);
+            if (Application.isPlaying)
+            {
+                DontDestroyOnLoad(esGo);
+            }
+            return eventSystem;
+        }
+
+        public static int DeduplicateEventSystems(
+            UnityEngine.EventSystems.EventSystem primary,
+            UnityEngine.EventSystems.EventSystem[] candidates)
+        {
+            if (candidates == null) return 0;
+
+            GameObject primaryGo = primary != null ? primary.gameObject : null;
+            int destroyedCount = 0;
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                var sys = candidates[i];
+                if (sys == null || (primaryGo != null && sys.gameObject == primaryGo))
+                {
+                    continue;
+                }
+
+                sys.enabled = false;
+                sys.gameObject.SetActive(false);
+                if (Application.isPlaying)
+                {
+                    Destroy(sys.gameObject);
+                }
+                else
+                {
+                    DestroyImmediate(sys.gameObject);
+                }
+                destroyedCount++;
+            }
+
+            return destroyedCount;
+        }
+
+#if UNITY_EDITOR
+        public static void ResetInstanceForTests()
+        {
+            _instance = null;
+        }
+#endif
+
         private void Awake()
         {
             if (_instance != null && _instance != this)
@@ -26,6 +117,7 @@ namespace Game.Gameplay.UI
                 {
                     es.enabled = false;
                 }
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -38,6 +130,7 @@ namespace Game.Gameplay.UI
                 {
                     myEs.enabled = false;
                 }
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }
@@ -89,10 +182,17 @@ namespace Game.Gameplay.UI
 
         public void CleanupDuplicateEventSystems()
         {
+            var myEs = GetComponent<UnityEngine.EventSystems.EventSystem>();
             var allSystems = Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(
                 FindObjectsInactive.Include,
                 FindObjectsSortMode.None
             );
+
+            if (myEs != null)
+            {
+                DeduplicateEventSystems(myEs, allSystems);
+                return;
+            }
 
             for (int i = 0; i < allSystems.Length; i++)
             {
@@ -100,7 +200,15 @@ namespace Game.Gameplay.UI
                 if (sys != null && sys.gameObject != gameObject)
                 {
                     sys.enabled = false;
-                    Destroy(sys.gameObject);
+                    sys.gameObject.SetActive(false);
+                    if (Application.isPlaying)
+                    {
+                        Destroy(sys.gameObject);
+                    }
+                    else
+                    {
+                        DestroyImmediate(sys.gameObject);
+                    }
                 }
             }
         }
@@ -160,18 +268,44 @@ namespace Game.Gameplay.UI
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
 
-            var eventSystem = UnityEngine.EventSystems.EventSystem.current;
+            UnityEngine.EventSystems.EventSystem eventSystem = null;
+
+            if (_instance != null)
+            {
+                _instance.CleanupDuplicateEventSystems();
+                if (!_instance.gameObject.activeSelf)
+                {
+                    _instance.gameObject.SetActive(true);
+                }
+                eventSystem = _instance.GetComponent<UnityEngine.EventSystems.EventSystem>();
+            }
+
             if (eventSystem == null)
             {
-                eventSystem = Object.FindFirstObjectByType<UnityEngine.EventSystems.EventSystem>();
-                if (eventSystem == null)
+                var allSystems = Object.FindObjectsByType<UnityEngine.EventSystems.EventSystem>(
+                    FindObjectsInactive.Include,
+                    FindObjectsSortMode.None
+                );
+
+                if (allSystems.Length > 0)
                 {
-                    var esGo = new GameObject("EventSystem");
-                    eventSystem = esGo.AddComponent<UnityEngine.EventSystems.EventSystem>();
-                    var inputModule = esGo.AddComponent<InputSystemUIInputModule>();
-                    try { inputModule.AssignDefaultActions(); } catch { }
-                    esGo.AddComponent<UIInputModuleFixer>();
-                    DontDestroyOnLoad(esGo);
+                    eventSystem = allSystems[0];
+                    if (!eventSystem.gameObject.activeSelf)
+                    {
+                        eventSystem.gameObject.SetActive(true);
+                    }
+
+                    if (!eventSystem.TryGetComponent<UIInputModuleFixer>(out var fixer))
+                    {
+                        fixer = eventSystem.gameObject.AddComponent<UIInputModuleFixer>();
+                    }
+                    _instance = fixer;
+
+                    DeduplicateEventSystems(eventSystem, allSystems);
+                }
+                else
+                {
+                    eventSystem = CreateCanonicalEventSystem();
                 }
             }
 

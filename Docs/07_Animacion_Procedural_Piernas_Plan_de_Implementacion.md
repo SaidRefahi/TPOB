@@ -1,131 +1,82 @@
 ---
-title: TPOB - Plan de Implementación: Animación Procedural de Piernas mediante Curvas Bézier (Spline Hose Solver & NetworkBones)
+title: TPOB - Animación Procedural de Piernas y Brazos mediante Curvas Bézier
 tags:
   - tpob
   - procedural-animation
   - bezier-spline
   - metal-hose
-  - purrnet
-  - network-bones
+  - torso-arms
   - zero-gc
 created: 2026-09-29
-status: Propuesto para Revisión (Opción 1: Bezier Spline IK)
+updated: 2026-11-24
+status: Implementado
 ---
 
-# 🦿 Plan de Implementación: Marcha Cuadrúpeda de Manguera Metálica (Bezier Spline IK)
+# 🦿 Animación Procedural Analítica: Piernas (`LegsSplineHoseAnimator`) y Brazos (`TorsoProceduralArms`)
 
-Este documento detalla el replanteamiento técnico de la locomoción procedural de piernas (`LegsPlayer`), migrando del solucionador genérico FABRIK de Animation Rigging a un **Solucionador Procedural de Curvas Bézier Cúbicas (Spline Hose)** que replica exactamente el comportamiento del *Spline IK* de Blender en Unity, garantizando una curvatura de manguera metálica fluida, paso caricaturesco con caída de golpe y pies con orientación perfectamente alineada.
+Este documento describe la arquitectura procedural implementada en producción para las extremidades de **Piernas** (`LegsPlayer`) y **Torso** (`TorsoPlayer`), basada en **Curvas de Bézier Cúbicas (Spline Hose)** resueltas en $O(1)$ con **0 B GC Alloc** y **0 bytes/s de tráfico adicional de huesos en red**.
 
 ---
 
-## 💡 1. Desmitificando el Desafío Técnico: ¿Por qué este camino es más seguro y predecible?
+## 💡 1. Ventajas Logradas Frente a Animation Rigging y `NetworkBones`
 
-Comprendo perfectamente que programar un sistema procedural en código suene intimidante. Sin embargo, en la práctica técnica de desarrollo de videojuegos, **este método es mucho más seguro, simple y predecible que los solvers de IK genéricos**:
-
-| Aspecto | Animation Rigging (FABRIK) | Curva Bézier Procedural (Spline Hose) |
+| Aspecto | Enfoque Inicial Descartado (FABRIK + `NetworkBones`) | Implementación Actual en Producción (Bézier Local Determinista) |
 | :--- | :--- | :--- |
-| **Naturaleza del Cálculo** | Algoritmo iterativo aproximado (caja negra con múltiples pases que intenta adivinar dónde poner los huesos). | **Fórmula matemática directa cerrada de 1 línea** ejecutada en microsegundos ($O(1)$). |
-| **Forma de la Pierna** | Tiende a estirar los 13 huesos en una línea recta rígida hacia el target. | **Garantiza una curvatura suave y continua de manguera** que pasa exactamente por la curva deseada. |
-| **Orientación de los Pies** | Propenso a rotar los pies 180° o torcerlos si los ejes locales del FBX difieren del mundo. | **Control analítico total:** El pie preserva su rotación natural de reposo y solo se alinea con la normal del terreno. |
-| **Rendimiento y Memoria** | Mayor sobrecarga de PlayableGraph de Animation Rigging. | **Zero GC absoluto:** Menos de 50 multiplicaciones vectoriales por fotograma, sin llamadas pesadas. |
-| **Sincronización en Red** | Requiere pelear con pesos de rig para no competir con observadores. | PurrNet [`NetworkBones`](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/PurrNet/Runtime/Components/NetworkBones/NetworkBones.cs) lee directamente las transformadas de los 53 huesos de forma transparente. |
+| **Cálculo Cinemático** | Iterativo aproximado con sobrecarga de `PlayableGraph`. | **Fórmula cerrada $O(1)$** en `LateUpdate` sin allocations. |
+| **Forma Visual** | Estiraba los huesos como varas rígidas al caminar. | **Curvatura continua de manguera metálica** con carriles diferenciados delantero/trasero. |
+| **Orientación de Pies y Manos** | Propenso a inversiones de 180° por ejes de Blender. | **Bind Pose persistente serializado** (`_hasValidBindPose`) alineado con la normal del suelo. |
+| **Costo de Ancho de Banda** | Sincronizar 53+ huesos por red consumía ancho de banda continuo. | **0 B/s extra:** cada instancia calcula los huesos localmente a partir de la posición/velocidad replicada por `NetworkTransform` y el estado del controlador. |
 
 ---
 
-## 📐 2. Modelo Matemático: La Manguera de Metal (Cubic Bezier)
+## 📐 2. Modelo Matemático: La Manguera Metálica (Cubic Bézier)
 
-Para cada una de las 4 patas ($FL, FR, BL, BR$), construimos en tiempo real una **Curva de Bézier Cúbica** definida por 4 puntos de control en el espacio 3D:
+Para cada extremidad flexible se evalúa en tiempo real una **Curva de Bézier Cúbica** con 4 puntos de control:
 
 $$\mathbf{B}(t) = (1-t)^3 \mathbf{P}_0 + 3(1-t)^2 t \mathbf{P}_1 + 3(1-t) t^2 \mathbf{P}_2 + t^3 \mathbf{P}_3 \quad (t \in [0, 1])$$
 
-```
-          [P1] (Hombro / Pico del arco)
-         /    \
-        /      \   <--- Curvatura suave de manguera de metal
- [P0]  /        \
- (Hip)           \
-                  [P2] (Control vertical del tobillo)
-                   |
-                  [P3] (Pie en el suelo o en swing)
-```
+Y su derivada analítica para orientar cada eslabón:
 
-### Definición de los 4 Puntos:
-1. **$\mathbf{P}_0$ (Raíz):** Posición del hueso `Bone.001` conectado a la cadera (`Hip`).
-2. **$\mathbf{P}_1$ (Hombro del Arco):**
-   $$\mathbf{P}_1 = \mathbf{P}_0 + \mathbf{Up} \times H_{\text{arch}} + \mathbf{Outward} \times W_{\text{arch}}$$
-   * Define la elevación y apertura lateral de la manguera al salir del chasis, impidiendo que la pata se colapse hacia adentro.
-3. **$\mathbf{P}_2$ (Tobillo del Arco):**
-   $$\mathbf{P}_2 = \mathbf{P}_3 + \mathbf{Up} \times H_{\text{ankle}} + \mathbf{StepDir} \times D_{\text{lead}}$$
-   * Asegura que la manguera caiga verticalmente hacia el pie, creando esa característica forma de cayado o arco curvo.
-4. **$\mathbf{P}_3$ (Pie):**
-   * Posición dinámica del pie en el suelo (en apoyo) o en trayectoria aérea caricaturesca (en paso).
+$$\mathbf{B}'(t) = 3(1-t)^2(\mathbf{P}_1 - \mathbf{P}_0) + 6(1-t)t(\mathbf{P}_2 - \mathbf{P}_1) + 3t^2(\mathbf{P}_3 - \mathbf{P}_2)$$
 
-### Distribución de los 13 Huesos:
-* Para cada hueso $i \in [0..12]$ de la pata:
-  * Calculamos su parámetro de posición: $t_i = \frac{i}{12}$.
-  * Posición del hueso: $\mathbf{Pos}_i = \mathbf{B}(t_i)$.
-  * Dirección del hueso: Se calcula la primera derivada (tangente analítica de la curva):
-    $$\mathbf{B}'(t) = 3(1-t)^2(\mathbf{P}_1 - \mathbf{P}_0) + 6(1-t)t(\mathbf{P}_2 - \mathbf{P}_1) + 3t^2(\mathbf{P}_3 - \mathbf{P}_2)$$
-  * Rotación del hueso:
-    $$\mathbf{Rot}_i = \text{Quaternion.LookRotation}(\mathbf{B}'(t_i), \mathbf{Outward}) \times \mathbf{BoneRestOffset}_i$$
-  * *Resultado:* Cada segmento sigue perfectamente la curvatura de la manguera sin torceduras ni quiebres raros.
+1. **$\mathbf{P}_0$ (Raíz):** Cadera (`Hip`) en Piernas o articulación del hombro en Torso.
+2. **$\mathbf{P}_1$ (Arco Superior):** Controla la apertura lateral y altura del arco para evitar colapsos rectos.
+3. **$\mathbf{P}_2$ (Control Distal):** Gobierna la caída vertical hacia el tobillo o el ángulo de aproximación de la muñeca.
+4. **$\mathbf{P}_3$ (Efector Final):** Pie plantado / en zancada, o palma acoplada al suelo, objeto agarrado o cañón magnético.
 
 ---
 
-## 👟 3. Solución Definitiva a los Pies Volteados
+## 🦿 3. Locomoción Cuadrúpeda en Piernas ([LegsSplineHoseAnimator.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Legs/LegsSplineHoseAnimator.cs))
 
-* **Diagnóstico del Fallo Previo:** Los huesos importados de Blender tienen su eje forward local a lo largo del hueso (típicamente $+Y$ o $+Z$), no alineado con el forward de Unity.
-* **Solución Técnica:**
-  1. En `Awake()`, antes de aplicar cualquier movimiento, el script lee y cachea la **rotación local de reposo** (`_initialLocalRotation`) de cada hueso del FBX.
-  2. La orientación del pie en el suelo se calcula a partir de su pose original más la rotación generada por la normal de la superficie:
-     $$\mathbf{FootRot} = \text{Quaternion.FromToRotation}(\text{Vector3.up}, \text{GroundNormal}) \times \text{RobotRotation} \times \mathbf{FootRestOffset}$$
-  3. Esto garantiza con un 100% de certeza que **los pies jamás se voltearán hacia atrás ni se invertirán**.
-
----
-
-## 🏃 4. Trayectoria Caricaturesca del Pie ($\mathbf{P}_3$) y Marcha 1 a 1
-
-Para lograr la dinámica cómica que buscas:
-
-1. **Marcha Mecánica (1 Pata a la Vez):**
-   * Secuencia cíclica: $FL \rightarrow BR \rightarrow FR \rightarrow BL$.
-   * Mientras 1 pata realiza el paso, **las otras 3 patas permanecen fijadas en el suelo formando un trípode inamovible**.
-2. **Despegue con Enrollamiento (Anticipación):**
-   * Durante el primer 15% del tiempo de paso ($t \in [0, 0.15]$), el pie no avanza: se eleva y retrocede ligeramente hacia el cuerpo, como una manguera flexible enrollándose sobre sí misma.
-3. **Avance en Arco Alto (Hang-Time):**
-   * De $t = 0.2$ a $0.75$, la pierna sube alto en el aire, se comba hacia afuera y se estira hacia el frente.
-4. **¡Caída de Golpe (Vertical Slam)!:**
-   * Al llegar a $t = 0.8$, la pata ya está en su posición horizontal frontal completa.
-   * Del $80\%$ al $100\%$ del tiempo, el pie **cae en picado verticalmente contra el suelo** a gran velocidad.
-   * Al impactar, el chasis absorbe el golpe con un micro-squash descendente (pisotón metálico).
+1. **Paradigma `FootAnchoredCentering`:** `LegsController` soporta locomoción centrada en el polígono de apoyo de los pies plantados, dando peso mecánico real a cada zancada.
+2. **Secuencia 1 a 1 con Pausa de Apoyo (`_interStepPause`):**
+   * Orden cíclico `FL -> BR -> FR -> BL` manteniendo siempre un trípode estable en tierra.
+   * Cenit temprano (`t = 0.30`) y caída contundente (*vertical stomp*) con micro-squash del chasis.
+3. **Carriles Diferenciados Sin Cruce de Mangueras:**
+   * **Patas delanteras:** mantienen curvatura interna continua (`_frontLegInwardFlex`) con continuidad C2 entre vuelo y apoyo.
+   * **Patas traseras:** viajan por el carril exterior (`_flankClearanceArc`, `_steppingFlankBowWidth`) mientras la pata compañera repliega sutilmente su panza (`_companionHoseTuck`).
+4. **Herramienta de Simulación Forense en Editor:**
+   * Incluye *Treadmill Conveyor* (caminata infinita en el lugar en Scene View / Prefab Stage), control de cámara lenta (`_animationTimeScale`) y avance cuadro a cuadro (`+16.6 ms`) restaurando siempre el Bind Pose al salir para no ensuciar el prefab.
 
 ---
 
-## 🧹 5. Limpieza y Reconfiguración de Componentes
+## 🦾 4. Brazos Articulados y Gateo en Torso ([TorsoProceduralArms.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Torso/TorsoProceduralArms.cs))
 
-Dado que la Opción 1 prescinde de los componentes de Animation Rigging:
+El sistema se extendió al Jugador 2 mediante `TorsoProceduralArms`, gobernando **ambos brazos tipo manguera (8 huesos por brazo) más 3 dedos articulados de 3 falanges por cada mano**:
 
-1. **Eliminar del Prefab [`LegsPlayer.prefab`](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Prefabs/LegsPlayer.prefab):**
-   * `RigBuilder`
-   * Objeto hijo `Rig` y los 4 `ChainIKConstraint`
-   * Objeto hijo `IK_Targets` (ya no se necesitan targets externos; los huesos se posicionan directamente por spline).
-2. **Conservar e Integrar:**
-   * PurrNet [`NetworkBones`](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/PurrNet/Runtime/Components/NetworkBones/NetworkBones.cs) en `LegsVisual` con los 53 huesos en `_extraBones` (continúa sincronizando los huesos por red a la perfección).
-   * Puntos de apoyo `Rest_Points` para el raycast al terreno.
-   * Componente nuevo: `LegsSplineHoseAnimator.cs` gobernando la física y las curvas de las 4 patas.
+1. **Modo Gateo Procedural (Separado en el Suelo):**
+   * Cuando el Torso está separado y se desplaza, alterna brazadas hacia adelante anclando las palmas contra el terreno (`RaycastNonAlloc`), generando un impulso rítmico (`ComputeCrawlSupportCentroid` + *pull surge*) y balanceo corporal orgánico.
+2. **Modo Manipulación y Agarre (`IsHoldingObject`):**
+   * Ambas manos convergen sobre los laterales del objeto sostenido en `HoldSocket` (o la manija `Strap_Handle` de `CatapultMechanism`), cerrando las falanges de los dedos alrededor de la carga.
+3. **Modo Rayo Magnético (`IsMagnetActive`) y Lanzamiento (`OnThrow`):**
+   * Al activar el imán, extiende los brazos hacia adelante abriendo los dedos como emisores electromagnéticos; al lanzar, ejecuta una pose explosiva de empuje frontal temporizada (`_throwTimer`).
 
 ---
 
-## 📋 6. Plan de Trabajo por Fases
+## 🔗 Referencias en el Código Fuente
 
-- [x] **Fase 1: Motor Matemático Bézier (`BezierSplineHose.cs`)**
-  - Implementación de la struct estática/clase pura para cálculo de puntos y tangentes $B(t)$ y $B'(t)$ con Zero GC.
-- [x] **Fase 2: Componente `LegsSplineHoseAnimator.cs`**
-  - Mapeo de los 13 huesos por pata y caché de sus rotaciones de reposo (`RestOffsets`).
-  - Lógica de los 4 puntos de control ($P_0, P_1, P_2, P_3$).
-  - Secuenciador de marcha cómica (1 pata a la vez, anticipación, combado hacia afuera y caída de golpe).
-  - Integración con Salto (patas replegadas) y Patada (estocada spline frontal).
-- [x] **Fase 3: Limpieza y Setup en Editor (`LegsSplineSetupHelper.cs`)**
-  - Script de Editor con menú `TPOB/Rigging/Setup Legs Spline Hose Rig` que limpia los componentes viejos de Animation Rigging y configura el nuevo animator spline en [`LegsPlayer.prefab`](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Prefabs/LegsPlayer.prefab).
-- [ ] **Fase 4: Verificación y Calibración en Play Mode**
-  - Comprobación visual inmediata de la curvatura fluida en Unity y ajuste en tiempo real de la altura del arco y la violencia de la caída de golpe.
+- [LegsSplineHoseAnimator.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Legs/LegsSplineHoseAnimator.cs)
+- [TorsoProceduralArms.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Torso/TorsoProceduralArms.cs)
+- [LegsController.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Legs/LegsController.cs)
+- [TorsoController.cs](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Assets/_Project/Gameplay/Player/Torso/TorsoController.cs)
+- Lecciones aprendidas de Bind Pose y carriles Bézier: [Errors.md](file:///c:/Users/SaidR/Documents/GitHub/TPOB/Errors.md) (Secciones 20 y 21).

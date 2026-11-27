@@ -59,9 +59,13 @@ namespace Game.Gameplay.Interactables
         [Group("Estado")]
         [SerializeField] private SyncVar<bool> _isMagnetLocked = new(false);
 
+        private const float SyncProgressDeadzone = 0.008f;
+
         private IGameEventBus _eventBus;
         private Vector3 _closedLocalPosition;
         private Vector3 _startRobotPosition;
+        private float _simulatedProgress;
+        private float _visualProgress;
         private Transform _attachedOperator;
         private Game.Gameplay.Player.Torso.TorsoController _attachedTorso;
         private RobotCoordinator _attachedCoordinator;
@@ -72,7 +76,7 @@ namespace Game.Gameplay.Interactables
         public bool CanBeAttracted => !_isFullyOpened.value;
         public Transform Transform => _handlePoint != null ? _handlePoint : transform;
         public bool IsMagnetLocked => _isMagnetLocked.value;
-        public float OpenProgress => _openProgress.value;
+        public float OpenProgress => (!isSpawned || isServer) ? _simulatedProgress : _openProgress.value;
         public bool IsActivated => _isFullyOpened.value;
 
         public event Action<bool> OnStateChanged;
@@ -113,7 +117,9 @@ namespace Game.Gameplay.Interactables
             _isMagnetLocked.onChanged += HandleMagnetLockedChanged;
             _isFullyOpened.onChanged += HandleFullyOpenedChanged;
 
-            UpdateDoorPosition(_openProgress.value);
+            _simulatedProgress = _openProgress.value;
+            _visualProgress = _openProgress.value;
+            UpdateDoorPosition(_visualProgress);
             UpdateHandleVisuals(_isMagnetLocked.value);
         }
 
@@ -130,6 +136,21 @@ namespace Game.Gameplay.Interactables
             }
 
             base.OnDespawned();
+        }
+
+        private void Update()
+        {
+            if (!isSpawned || isServer)
+            {
+                return;
+            }
+
+            float target = _openProgress.value;
+            if (Mathf.Abs(_visualProgress - target) > 0.0005f)
+            {
+                _visualProgress = Mathf.MoveTowards(_visualProgress, target, Time.deltaTime * 3.5f);
+                UpdateDoorPosition(_visualProgress);
+            }
         }
 
         private void FixedUpdate()
@@ -169,18 +190,25 @@ namespace Game.Gameplay.Interactables
 
                     Vector3 travel = currentRobotPos - _startRobotPosition;
                     travel.y = 0f;
-                    float dist = travel.magnitude;
+                    float sqrDist = travel.sqrMagnitude;
 
-                    if (dist > 0.05f)
+                    if (sqrDist > 0.0025f)
                     {
+                        float dist = Mathf.Sqrt(sqrDist);
                         float targetProgress = Mathf.Clamp01(dist / _requiredPullDistance);
-                        if (targetProgress > _openProgress.value)
+                        if (targetProgress > _simulatedProgress)
                         {
-                            _openProgress.value = targetProgress;
-                            UpdateDoorPosition(_openProgress.value);
+                            _simulatedProgress = targetProgress;
+                            UpdateDoorPosition(_simulatedProgress);
 
-                            if (_openProgress.value >= 1f)
+                            if (targetProgress >= 1f || Mathf.Abs(targetProgress - _openProgress.value) >= SyncProgressDeadzone)
                             {
+                                _openProgress.value = targetProgress;
+                            }
+
+                            if (_simulatedProgress >= 1f)
+                            {
+                                _openProgress.value = 1f;
                                 _isFullyOpened.value = true;
                                 enabled = false;
                                 UnlockMagnet();
@@ -202,10 +230,15 @@ namespace Game.Gameplay.Interactables
                     }
                 }
             }
-            else if (_autoCloseOnRelease && _openProgress.value > 0f && !_isFullyOpened.value)
+            else if (_autoCloseOnRelease && _simulatedProgress > 0f && !_isFullyOpened.value)
             {
-                _openProgress.value = Mathf.Max(0f, _openProgress.value - _autoCloseSpeed * Time.fixedDeltaTime);
-                UpdateDoorPosition(_openProgress.value);
+                _simulatedProgress = Mathf.Max(0f, _simulatedProgress - _autoCloseSpeed * Time.fixedDeltaTime);
+                UpdateDoorPosition(_simulatedProgress);
+
+                if (_simulatedProgress <= 0f || Mathf.Abs(_simulatedProgress - _openProgress.value) >= SyncProgressDeadzone)
+                {
+                    _openProgress.value = _simulatedProgress;
+                }
             }
         }
 

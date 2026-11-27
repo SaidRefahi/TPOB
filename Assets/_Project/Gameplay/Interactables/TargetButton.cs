@@ -25,7 +25,7 @@ namespace Game.Gameplay.Interactables
         [SerializeField] private bool _isToggle = true;
 
         [Group("Configuración del Pulsador")]
-        [SerializeField] private float _cooldown = 0.4f;
+        [SerializeField] private float _cooldown = 0.55f;
 
         [Group("Configuración del Pulsador")]
         [SerializeField] private float _resetDelay = 2f;
@@ -57,10 +57,13 @@ namespace Game.Gameplay.Interactables
         private Tween _resetTween;
         private MaterialPropertyBlock _propBlock;
         private float _lastTriggerTime = -10f;
+        private float _lastClientRequestTime = -10f;
         private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorPropId = Shader.PropertyToID("_Color");
 
         public bool IsActivated => _isActivated;
+        public bool IsToggle => _isToggle;
+        public float Cooldown => _cooldown;
         public event Action<bool> OnStateChanged;
 
         private void Awake()
@@ -88,6 +91,12 @@ namespace Game.Gameplay.Interactables
             UpdateIndicatorColor(false);
         }
 
+        private void OnDisable()
+        {
+            _pressTween?.Kill();
+            _resetTween?.Kill();
+        }
+
         protected override void OnDestroy()
         {
             _pressTween?.Kill();
@@ -99,7 +108,7 @@ namespace Game.Gameplay.Interactables
         {
             if (isSpawned && !isServer)
             {
-                RequestToggleServerRpc();
+                TrySendClientToggleRequest();
                 return;
             }
             TriggerActivation();
@@ -109,7 +118,7 @@ namespace Game.Gameplay.Interactables
         {
             if (isSpawned && !isServer)
             {
-                RequestToggleServerRpc();
+                TrySendClientToggleRequest();
                 return;
             }
             TriggerActivation();
@@ -123,11 +132,22 @@ namespace Game.Gameplay.Interactables
             {
                 if (isSpawned && !isServer)
                 {
-                    RequestToggleServerRpc();
+                    TrySendClientToggleRequest();
                     return;
                 }
                 TriggerActivation();
             }
+        }
+
+        private void TrySendClientToggleRequest()
+        {
+            if (Time.time - _lastClientRequestTime < _cooldown)
+            {
+                return;
+            }
+
+            _lastClientRequestTime = Time.time;
+            RequestToggleServerRpc();
         }
 
         [ServerRpc(requireOwnership: false)]

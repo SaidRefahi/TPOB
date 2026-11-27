@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Game.Core.Commands;
 using Game.Core.Events;
 using Game.Core.Interfaces;
@@ -34,7 +35,7 @@ namespace Game.Gameplay.Player.Legs
     [DeclareBoxGroup("Impulsos de Cámara")]
     [DeclareBoxGroup("Fusión")]
     [DeclareBoxGroup("Paredes Imantadas")]
-    public sealed class LegsController : NetworkBehaviour, IMoveable, IKicker, IFusionOperator
+    public sealed class LegsController : NetworkBehaviour, IMoveable, IKicker, IFusionOperator, ITick
     {
         [Group("Componentes")]
         [SerializeField] private Rigidbody _rigidbody;
@@ -178,6 +179,7 @@ namespace Game.Gameplay.Player.Legs
         private readonly RaycastHit[] _ledgeWrapHits = new RaycastHit[1];
         private readonly RaycastHit[] _wallHits = new RaycastHit[4];
         private readonly Collider[] _kickColliders = new Collider[8];
+        private readonly HashSet<int> _kickedEntityIds = new(16);
         private readonly Collider[] _wallColliders = new Collider[4];
 
         private LegsInputData _pendingInput;
@@ -234,10 +236,29 @@ namespace Game.Gameplay.Player.Legs
         {
             base.OnSpawned();
 
-            if (_rigidbody != null)
+            if (!isServer)
             {
-                _rigidbody.isKinematic = !isServer;
+                Game.Network.Injection.NetworkPrefabInjector.TryInjectFromActiveScope(gameObject);
             }
+
+            ConfigureRigidbodyAuthority();
+        }
+
+        private void ConfigureRigidbodyAuthority()
+        {
+            if (_rigidbody == null)
+            {
+                return;
+            }
+
+            bool isSimulated = !isSpawned || isServer;
+            _rigidbody.isKinematic = !isSimulated;
+            _rigidbody.interpolation = isSimulated
+                ? RigidbodyInterpolation.Interpolate
+                : RigidbodyInterpolation.None;
+            _rigidbody.collisionDetectionMode = isSimulated
+                ? CollisionDetectionMode.ContinuousDynamic
+                : CollisionDetectionMode.ContinuousSpeculative;
         }
 
         private void Awake()
@@ -349,9 +370,9 @@ namespace Game.Gameplay.Player.Legs
 
         private void Start()
         {
-            if (!isSpawned && _rigidbody != null)
+            if (!isSpawned)
             {
-                _rigidbody.isKinematic = false;
+                ConfigureRigidbodyAuthority();
             }
 
             if (_coordinator == null)
@@ -418,11 +439,14 @@ namespace Game.Gameplay.Player.Legs
             }
         }
 
+        private const int IdleStopRedundancyTicks = 3;
+
         private void Update()
         {
             if (_deathHandler != null && !_deathHandler.IsAlive)
             {
                 CancelKickCharge();
+                ResetQueuedNetworkInput();
                 if (_isOnMagneticSurface)
                 {
                     SetMagneticState(false);
@@ -433,6 +457,7 @@ namespace Game.Gameplay.Player.Legs
             if (_tumbleController != null && _tumbleController.IsTumbling)
             {
                 CancelKickCharge();
+                ResetQueuedNetworkInput();
                 if (_isOnMagneticSurface)
                 {
                     SetMagneticState(false);
@@ -450,58 +475,133 @@ namespace Game.Gameplay.Player.Legs
 
             bool jumpTriggered = _inputReader.ConsumeJumpTrigger();
             bool fuseTriggered = _inputReader.ConsumeFuseTrigger();
+            bool kickTriggered = _clientPendingKickTriggered;
+            float kickCharge = _clientPendingKickCharge;
+            _clientPendingKickTriggered = false;
+            _clientPendingKickCharge = 0f;
 
-            if (_commandInvoker != null)
-            {
-                if (!isSpawned || isServer)
-                {
-                    _commandInvoker.Execute(new MoveCommand(_inputReader.MoveInput, _inputReader.IsSprintHeld));
-                }
-
-                if (jumpTriggered)
-                {
-                    _commandInvoker.Execute(new JumpCommand());
-                }
-
-                if (fuseTriggered)
-                {
-                    if (_isFused)
-                        _commandInvoker.Execute(new SeparateCommand());
-                    else
-                        _commandInvoker.Execute(new FuseCommand());
-                }
-            }
-            else if (fuseTriggered)
+            if (fuseTriggered)
             {
                 if (_isFused)
+                {
                     RequestSeparation();
+                }
                 else
+                {
                     RequestFusion();
+                }
             }
 
             LegsInputData inputData = new LegsInputData(
                 _inputReader.MoveInput,
                 jumpTriggered,
-                false,
-                _inputReader.IsSprintHeld
+                kickTriggered,
+                _inputReader.IsSprintHeld,
+                kickCharge
             );
 
             if (!isSpawned || isServer || isOwner)
             {
-                ProcessInput(inputData);
+                ProcessInput(inputData, bypassSequence: true);
             }
 
-            if (isSpawned && !isServer)
+            if (isSpawned && !isServer && isOwner)
             {
-                SendInputServerRpc(inputData);
+                _sampledMoveInput = inputData.MoveDirection;
+                _sampledSprintHeld = inputData.SprintHeld;
 
-                if (isOwner && _inputReader.MoveInput.sqrMagnitude > 0.001f)
+                if (inputData.HasDiscreteActions)
                 {
-                    Vector3 moveDir = new Vector3(_inputReader.MoveInput.x, 0f, _inputReader.MoveInput.y);
-                    Quaternion targetRot = Quaternion.LookRotation(moveDir.normalized, Vector3.up);
-                    transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, _rotationSpeed * Time.deltaTime);
+                    bool hasActiveContinuous = inputData.MoveDirection.sqrMagnitude > 0.0001f || inputData.SprintHeld;
+                    _idleRedundancyRemaining = hasActiveContinuous ? IdleStopRedundancyTicks : 0;
+                    inputData.Sequence = unchecked(++_outboundInputSeq);
+                    SendReliableInputServerRpc(inputData);
+                    _queuedJumpForTick = false;
+                    _queuedKickForTick = false;
+                    _queuedKickChargeForTick = 0f;
                 }
             }
+        }
+
+        public void OnTick(float delta)
+        {
+            if (!isSpawned || isServer || !isOwner)
+            {
+                return;
+            }
+
+            if ((_deathHandler != null && !_deathHandler.IsAlive) || (_tumbleController != null && _tumbleController.IsTumbling))
+            {
+                return;
+            }
+
+            LegsInputData tickInput = new LegsInputData(
+                _sampledMoveInput,
+                _queuedJumpForTick,
+                _queuedKickForTick,
+                _sampledSprintHeld,
+                _queuedKickChargeForTick
+            );
+
+            _queuedJumpForTick = false;
+            _queuedKickForTick = false;
+            _queuedKickChargeForTick = 0f;
+
+            bool hasActiveContinuous = tickInput.MoveDirection.sqrMagnitude > 0.0001f || tickInput.SprintHeld;
+
+            if (tickInput.HasDiscreteActions)
+            {
+                _idleRedundancyRemaining = hasActiveContinuous ? IdleStopRedundancyTicks : 0;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendReliableInputServerRpc(tickInput);
+            }
+            else if (hasActiveContinuous)
+            {
+                _idleRedundancyRemaining = IdleStopRedundancyTicks;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendInputServerRpc(tickInput);
+            }
+            else if (_idleRedundancyRemaining > 0)
+            {
+                _idleRedundancyRemaining--;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendInputServerRpc(tickInput);
+            }
+        }
+
+        private void ResetQueuedNetworkInput()
+        {
+            _sampledMoveInput = Vector2.zero;
+            _sampledSprintHeld = false;
+            _queuedJumpForTick = false;
+            _queuedKickForTick = false;
+            _queuedKickChargeForTick = 0f;
+        }
+
+        private Vector2 _sampledMoveInput;
+        private bool _sampledSprintHeld;
+        private bool _queuedJumpForTick;
+        private bool _queuedKickForTick;
+        private float _queuedKickChargeForTick;
+        private int _idleRedundancyRemaining;
+        private bool _clientPendingKickTriggered;
+        private float _clientPendingKickCharge;
+        private byte _outboundInputSeq;
+        private byte _lastProcessedInputSeq;
+        private bool _hasProcessedInputSeq;
+
+        protected override void OnOwnerChanged(PlayerID? oldOwner, PlayerID? newOwner, bool asServer)
+        {
+            base.OnOwnerChanged(oldOwner, newOwner, asServer);
+
+            _pendingInput = default;
+            _pendingKickCharge = 0f;
+            _clientPendingKickTriggered = false;
+            _clientPendingKickCharge = 0f;
+            _hasProcessedInputSeq = false;
+            _idleRedundancyRemaining = 0;
+            ResetQueuedNetworkInput();
+            CancelKickCharge();
         }
 
         [ServerRpc(Channel.Unreliable, requireOwnership: false)]
@@ -511,13 +611,31 @@ namespace Game.Gameplay.Player.Legs
             {
                 return;
             }
-            ProcessInput(inputData);
+            ProcessInput(inputData, bypassSequence: false);
         }
 
-        private void ProcessInput(LegsInputData inputData)
+        [ServerRpc(Channel.ReliableOrdered, requireOwnership: false)]
+        private void SendReliableInputServerRpc(LegsInputData inputData, RPCInfo info = default)
         {
-            _pendingInput.MoveDirection = inputData.MoveDirection;
-            _pendingInput.SprintHeld = inputData.SprintHeld;
+            if (owner.HasValue && info.sender != owner.Value && !info.sender.isServer)
+            {
+                return;
+            }
+            ProcessInput(inputData, bypassSequence: false);
+        }
+
+        private void ProcessInput(LegsInputData inputData, bool bypassSequence = false)
+        {
+            if (bypassSequence || !_hasProcessedInputSeq || (sbyte)(inputData.Sequence - _lastProcessedInputSeq) > 0)
+            {
+                if (!bypassSequence)
+                {
+                    _lastProcessedInputSeq = inputData.Sequence;
+                    _hasProcessedInputSeq = true;
+                }
+                _pendingInput.MoveDirection = inputData.MoveDirection;
+                _pendingInput.SprintHeld = inputData.SprintHeld;
+            }
 
             if (inputData.JumpTriggered)
             {
@@ -526,6 +644,10 @@ namespace Game.Gameplay.Player.Legs
 
             if (inputData.KickTriggered)
             {
+                if (inputData.KickCharge > 0f)
+                {
+                    _pendingKickCharge = Mathf.Clamp01(inputData.KickCharge);
+                }
                 _pendingInput.KickTriggered = true;
             }
         }
@@ -1283,6 +1405,7 @@ namespace Game.Gameplay.Player.Legs
             int hitCount = Physics.OverlapSphereNonAlloc(kickOrigin, _kickRadius, _kickColliders, _kickLayer);
 
             Vector3 forwardDirection = transform.forward;
+            _kickedEntityIds.Clear();
 
             for (int i = 0; i < hitCount; i++)
             {
@@ -1300,17 +1423,28 @@ namespace Game.Gameplay.Player.Legs
                     (col.attachedRigidbody != null && col.attachedRigidbody.TryGetComponent<IKickable>(out kickable)) ||
                     (col.GetComponentInParent<IKickable>() is { } pKick && (kickable = pKick) != null))
                 {
-                    kickable.OnKicked(col.bounds.center, direction, effectiveForce);
+                    int entityId = kickable is Component kickComp ? kickComp.GetInstanceID() : col.GetInstanceID();
+                    if (_kickedEntityIds.Add(entityId))
+                    {
+                        kickable.OnKicked(col.bounds.center, direction, effectiveForce);
+                    }
                 }
                 else if (col.TryGetComponent<IPushable>(out var pushable) ||
                          (col.attachedRigidbody != null && col.attachedRigidbody.TryGetComponent<IPushable>(out pushable)) ||
                          (col.GetComponentInParent<IPushable>() is { } pPush && (pushable = pPush) != null))
                 {
-                    pushable.OnPushed(direction, effectiveForce);
+                    int entityId = pushable is Component pushComp ? pushComp.GetInstanceID() : col.GetInstanceID();
+                    if (_kickedEntityIds.Add(entityId))
+                    {
+                        pushable.OnPushed(direction, effectiveForce);
+                    }
                 }
                 else if (col.attachedRigidbody != null)
                 {
-                    col.attachedRigidbody.AddForce(direction * effectiveForce, ForceMode.Impulse);
+                    if (_kickedEntityIds.Add(col.attachedRigidbody.GetInstanceID()))
+                    {
+                        col.attachedRigidbody.AddForce(direction * effectiveForce, ForceMode.Impulse);
+                    }
                 }
             }
 
@@ -1321,25 +1455,25 @@ namespace Game.Gameplay.Player.Legs
             }
             else
             {
-                PlayKickEffectObserversRpc(kickOrigin, chargeRatio);
+                PlayKickEffectObserversRpc(new KickEffectPayload(kickOrigin, chargeRatio));
             }
         }
 
         [ObserversRpc(runLocally: true)]
-        private void PlayKickEffectObserversRpc(Vector3 origin, float chargeRatio)
+        private void PlayKickEffectObserversRpc(KickEffectPayload payload)
         {
-            TriggerKickImpulse(chargeRatio);
-            PlayAudioCue(Game.Core.Enums.AudioCue.Kick, origin);
+            TriggerKickImpulse(payload.ChargeRatio);
+            PlayAudioCue(Game.Core.Enums.AudioCue.Kick, payload.Origin, localOnly: true);
             OnKicked?.Invoke();
         }
 
-        private void PlayAudioCue(Game.Core.Enums.AudioCue cue, Vector3 position)
+        private void PlayAudioCue(Game.Core.Enums.AudioCue cue, Vector3 position, bool localOnly = false)
         {
             if (_eventBus == null && GameLifetimeScope.Instance != null && GameLifetimeScope.Instance.Container != null)
             {
                 try { _eventBus = GameLifetimeScope.Instance.Container.Resolve<IGameEventBus>(); } catch { }
             }
-            _eventBus?.Publish(new AudioCueEvent(cue, position, 0.9f, 1f));
+            _eventBus?.Publish(new AudioCueEvent(cue, position, 0.9f, 1f, localOnly));
         }
 
         private void TriggerKickImpulse(float chargeRatio = 1f)
@@ -1353,6 +1487,8 @@ namespace Game.Gameplay.Player.Legs
 
         private void UpdateKickCharge()
         {
+            bool kickReleased = _inputReader.ConsumeKickReleased();
+
             if (_isFused || !CanKick)
             {
                 if (_isChargingKick)
@@ -1398,7 +1534,7 @@ namespace Game.Gameplay.Player.Legs
                     _trajectoryVisualizer.ClearTrajectory();
                 }
             }
-            else if (_isChargingKick || _inputReader.ConsumeKickReleased())
+            else if (_isChargingKick || kickReleased)
             {
                 float finalCharge = 0f;
                 if (_isChargingKick)
@@ -1473,32 +1609,22 @@ namespace Game.Gameplay.Player.Legs
 
         private void ExecuteChargedKick(float chargeRatio)
         {
-            if (_commandInvoker != null)
+            if (!isSpawned || isServer)
             {
-                _commandInvoker.Execute(new KickCommand(chargeRatio));
+                if (_commandInvoker != null)
+                {
+                    _commandInvoker.Execute(new KickCommand(chargeRatio));
+                }
+                else
+                {
+                    Kick(chargeRatio);
+                }
             }
             else
             {
-                Kick(chargeRatio);
+                _clientPendingKickTriggered = true;
+                _clientPendingKickCharge = Mathf.Clamp01(chargeRatio);
             }
-
-            if (isSpawned && !isServer)
-            {
-                LegsInputData inputData = new LegsInputData(
-                    _inputReader != null ? _inputReader.MoveInput : Vector2.zero,
-                    false,
-                    true,
-                    _inputReader != null && _inputReader.IsSprintHeld
-                );
-                SendChargedInputServerRpc(inputData, chargeRatio);
-            }
-        }
-
-        [ServerRpc(Channel.Unreliable)]
-        private void SendChargedInputServerRpc(LegsInputData inputData, float chargeRatio, RPCInfo info = default)
-        {
-            _pendingKickCharge = chargeRatio;
-            ProcessInput(inputData);
         }
 
         private void TriggerMaxChargeFeedback()
@@ -1512,23 +1638,23 @@ namespace Game.Gameplay.Player.Legs
                 _chargeFlash.TriggerFlash(footPos);
             }
 
-            PlayAudioCue(Game.Core.Enums.AudioCue.KickMaxCharge, footPos);
+            PlayAudioCue(Game.Core.Enums.AudioCue.KickMaxCharge, footPos, localOnly: isSpawned && isServer);
 
-            if (isSpawned)
+            if (isSpawned && isServer)
             {
-                PlayMaxChargeEffectObserversRpc(footPos);
+                PlayMaxChargeEffectObserversRpc(new QuantizedPositionPayload(footPos));
             }
         }
 
         [ObserversRpc(runLocally: false)]
-        private void PlayMaxChargeEffectObserversRpc(Vector3 footPosition)
+        private void PlayMaxChargeEffectObserversRpc(QuantizedPositionPayload payload)
         {
             if (_chargeFlash != null)
             {
-                _chargeFlash.TriggerFlash(footPosition);
+                _chargeFlash.TriggerFlash(payload.Position);
             }
 
-            PlayAudioCue(Game.Core.Enums.AudioCue.KickMaxCharge, footPosition);
+            PlayAudioCue(Game.Core.Enums.AudioCue.KickMaxCharge, payload.Position, localOnly: true);
         }
 
         private void CancelKickCharge()

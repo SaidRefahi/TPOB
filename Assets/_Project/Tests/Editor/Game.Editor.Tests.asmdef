@@ -4,6 +4,11 @@
     "references": [
         "Game.Editor",
         "Game.Core",
+        "Game.Gameplay",
+        "Game.Network",
+        "PurrNet.Runtime",
+        "VContainer",
+        "UniTask",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

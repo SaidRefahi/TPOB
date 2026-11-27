@@ -201,11 +201,14 @@ MonoBehaviour:
   _pressOffset: {x: 0, y: 0, z: -0.15}
   _pressDuration: 0.2
   _isToggle: 1
-  _cooldown: 0.4
+  _cooldown: 0.55
   _resetDelay: 2
   _indicatorRenderer: {fileID: 3059015022719556749}
   _activeColor: {r: 0, g: 1, b: 0, a: 1}
   _inactiveColor: {r: 1, g: 0, b: 0, a: 1}
+  _requireKickForPlayer: 1
+  _allowThrownObjects: 1
+  _minThrownVelocitySqr: 4
 --- !u!1 &7427494108137394950
 GameObject:
   m_ObjectHideFlags: 0

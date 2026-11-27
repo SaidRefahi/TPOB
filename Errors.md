@@ -1,4 +1,4 @@
-# AGENTS.md - Reglas, Lecciones Aprendidas y Anti-Patrones de TPOB
+# Errors.md - Reglas, Lecciones Aprendidas y Anti-Patrones de TPOB
 
 Este archivo sirve como base de conocimiento viva para cualquier agente de IA o desarrollador que trabaje en el proyecto **TPOB**. Recopila los errores cometidos, causas raíz identificadas y patrones de diseño obligatorios para evitar tropezar dos veces con la misma piedra.
 
@@ -602,3 +602,18 @@ Este archivo sirve como base de conocimiento viva para cualquier agente de IA o 
         - Si el sensor de proximidad horizontal detecta riesgo de cruce, la extremidad delantera se deflexiona hacia adentro y la trasera hacia afuera, separándose en direcciones opuestas.
 
 
+---
+
+## 🌐 22. Calidad de Conexión Online, `PurrTransport`, `runInBackground` y Frecuencia de Ticks
+
+### ❌ Errores y anti-patrones detectados en auditoría de red:
+1. **Vincular `Application.runInBackground = !MuteInBackground`:** Si el jugador activa *"Silenciar en segundo plano"* y hace `Alt + Tab` durante más de `5 s` (`PurrTransport._timeoutInSeconds = 5`), Unity detiene el hilo principal y mata la sesión online por Timeout.
+2. **Dejar `_region` y `_host` serializados con valores fijos en `PurrTransport`:** Si `_region` y `_host` no están vacíos en la escena (`Boot.unity`), `PurrTransport.Listen()` evalúa `hasRegionAndHost == true` y salta la medición automática de mejor ping (`GetRelayServerAsync`), forzando siempre ese nodo aunque esté lejos o caído.
+3. **Usar `PurrTransport` puro sin `CompositeTransport` + `LocalTransport` para el Host:** Hace que el cliente local del propio Host tenga que autenticarse por HTTP `Join` y abrir un socket UDP externo hacia el Relay en vez de comunicarse en `0 ms` por memoria RAM.
+4. **Desalinear `_tickRate` (`20 Hz`) respecto a `Fixed Timestep` (`50 Hz`):** Una relación no entera (`50 / 20 = 2.5`) genera *Beat Jitter* (`40 ms` / `60 ms` alternados) y multiplica por 2.5 el retraso del buffer de `NetworkTransform` (`50–100 ms` extra).
+
+### 🛡️ Reglas de Oro:
+1. **`Application.runInBackground = true` permanente:** El silencio en segundo plano debe implementarse exclusivamente sobre `AudioListener.pause` al recibir `Application.focusChanged`.
+2. **Aislar siempre al Host con `CompositeTransport` (`LocalTransport` + `PurrTransport` + `UDPTransport`):** El cliente local del Host debe usar `SetClientTransport<LocalTransport>()` (`0 ms` RAM).
+3. **Relación entera `1:1` entre Red y Física:** Mantener `NetworkManager._tickRate = 50` alineado con `Fixed Timestep = 0.02s` (`50 Hz`), enviando acciones discretas por *Fast-Path* en `Update()` (`ReliableOrdered`) y movimiento continuo en `OnTick()` (`Unreliable` + `Sequence` de 8 bits).
+4. **Ver referencia completa en:** `Docs/11_Plan_Maestro_y_Guia_Online.md`.

@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Game.Core.Settings
 {
-    public sealed class SettingsService : ISettingsService
+    public sealed class SettingsService : ISettingsService, IDisposable
     {
         public const string KeyMasterVol = "TPOB_MasterVol";
         public const string KeySfxVol = "TPOB_SfxVol";
@@ -293,7 +293,21 @@ namespace Game.Core.Settings
 
         private void ApplyBackgroundBehavior()
         {
-            Application.runInBackground = !MuteInBackground;
+            Application.runInBackground = true;
+            Application.focusChanged -= HandleApplicationFocusChanged;
+            Application.focusChanged += HandleApplicationFocusChanged;
+            HandleApplicationFocusChanged(Application.isFocused);
+        }
+
+        private void HandleApplicationFocusChanged(bool hasFocus)
+        {
+            AudioListener.pause = MuteInBackground && !hasFocus;
+        }
+
+        public void Dispose()
+        {
+            Application.focusChanged -= HandleApplicationFocusChanged;
+            AudioListener.pause = false;
         }
     }
 }

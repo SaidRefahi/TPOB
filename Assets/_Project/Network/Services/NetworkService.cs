@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using Cysharp.Threading.Tasks;
 using Game.Core.Events;
 using Game.Core.Interfaces;
@@ -10,8 +11,13 @@ namespace Game.Network.Services
 {
     public sealed class NetworkService : INetworkService, IDisposable
     {
+        public const string DefaultMasterServerUrl = "https://purrtransport.purrservers.com/";
+        public const string DefaultRoomCode = "TPOB-ROOM";
+        public const ushort DefaultUdpPort = 5000;
+
         private readonly IGameEventBus _eventBus;
         private NetworkManager _cachedManager;
+        private bool _connectViaDirectUdp;
 
         private NetworkManager Manager
         {
@@ -27,12 +33,15 @@ namespace Game.Network.Services
 
         public bool IsServer => Manager != null && _cachedManager.isServer;
         public bool IsClient => Manager != null && _cachedManager.isClient;
-        public bool IsConnected => Manager != null && 
+        public bool IsConnected => Manager != null &&
             (_cachedManager.serverState == ConnectionState.Connected || _cachedManager.clientState == ConnectionState.Connected);
 
-        public int LocalPlayerId => Manager != null && _cachedManager.isLocalPlayerReady 
-            ? (int)_cachedManager.localPlayer.id.value 
+        public int LocalPlayerId => Manager != null && _cachedManager.isLocalPlayerReady
+            ? (int)_cachedManager.localPlayer.id.value
             : -1;
+
+        public string ConnectionRouteSummary => ResolveConnectionRouteSummary();
+        public int CurrentPingMs => ResolveCurrentPingMs();
 
         public event Action OnConnected;
         public event Action OnDisconnected;
@@ -40,11 +49,16 @@ namespace Game.Network.Services
         public event Action<int> OnPlayerDisconnected;
 
         private readonly GameObject _lobbyPrefab;
+        private readonly Game.Network.Injection.INetworkPrefabInjector _prefabInjector;
 
-        public NetworkService(IGameEventBus eventBus, GameObject lobbyPrefab = null)
+        public NetworkService(
+            IGameEventBus eventBus,
+            GameObject lobbyPrefab = null,
+            Game.Network.Injection.INetworkPrefabInjector prefabInjector = null)
         {
             _eventBus = eventBus;
             _lobbyPrefab = lobbyPrefab;
+            _prefabInjector = prefabInjector;
             InitializeManager();
         }
 
@@ -89,19 +103,19 @@ namespace Game.Network.Services
             _cachedManager = null;
         }
 
-        private string _fallbackRoomName = "TPOB-ROOM";
+        private string _fallbackRoomName = DefaultRoomCode;
 
         public string RoomName
         {
             get
             {
-                var purr = GetPurrTransport();
-                return purr != null ? purr.roomName : _fallbackRoomName;
+                var purr = GetPurrTransport(createIfMissing: false);
+                return purr != null && !string.IsNullOrEmpty(purr.roomName) ? purr.roomName : _fallbackRoomName;
             }
             set
             {
                 _fallbackRoomName = value;
-                var purr = GetPurrTransport();
+                var purr = GetPurrTransport(createIfMissing: true);
                 if (purr != null)
                 {
                     purr.roomName = value;
@@ -113,12 +127,12 @@ namespace Game.Network.Services
         {
             get
             {
-                var udp = GetUDPTransport();
+                var udp = GetUDPTransport(createIfMissing: false);
                 return udp != null ? udp.address : "127.0.0.1";
             }
             set
             {
-                var udp = GetUDPTransport();
+                var udp = GetUDPTransport(createIfMissing: true);
                 if (udp != null)
                 {
                     udp.address = value;
@@ -130,12 +144,12 @@ namespace Game.Network.Services
         {
             get
             {
-                var udp = GetUDPTransport();
-                return udp != null ? udp.serverPort : (ushort)5000;
+                var udp = GetUDPTransport(createIfMissing: false);
+                return udp != null ? udp.serverPort : DefaultUdpPort;
             }
             set
             {
-                var udp = GetUDPTransport();
+                var udp = GetUDPTransport(createIfMissing: true);
                 if (udp != null)
                 {
                     udp.serverPort = value;
@@ -143,32 +157,161 @@ namespace Game.Network.Services
             }
         }
 
-        private PurrTransport GetPurrTransport()
+        public static bool TryParseDirectEndpoint(string target, ushort fallbackPort, out string address, out ushort port)
+        {
+            address = string.Empty;
+            port = fallbackPort;
+
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return false;
+            }
+
+            string trimmed = target.Trim();
+            int colonIdx = trimmed.LastIndexOf(':');
+            string hostCandidate = trimmed;
+
+            if (colonIdx > 0 && trimmed.IndexOf(':') == colonIdx)
+            {
+                string portPart = trimmed.Substring(colonIdx + 1);
+                if (ushort.TryParse(portPart, out ushort parsedPort))
+                {
+                    hostCandidate = trimmed.Substring(0, colonIdx);
+                    port = parsedPort;
+                }
+            }
+
+            if (string.Equals(hostCandidate, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                address = "127.0.0.1";
+                return true;
+            }
+
+            // Require dotted-quad for IPv4 so numeric room codes (e.g. "4821") are never parsed as integer IPs
+            int dotCount = 0;
+            for (int i = 0; i < hostCandidate.Length; i++)
+            {
+                if (hostCandidate[i] == '.') dotCount++;
+            }
+
+            if (dotCount == 3 && IPAddress.TryParse(hostCandidate, out IPAddress ipv4) && ipv4.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                address = ipv4.ToString();
+                return true;
+            }
+
+            if (hostCandidate.IndexOf(':') >= 0 && IPAddress.TryParse(hostCandidate, out IPAddress ipv6) && ipv6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
+                address = ipv6.ToString();
+                return true;
+            }
+
+            return false;
+        }
+
+        private CompositeTransport GetCompositeTransport()
+        {
+            EnsureManager();
+            if (_cachedManager == null) return null;
+            if (_cachedManager.transport is CompositeTransport composite) return composite;
+            return _cachedManager.GetComponent<CompositeTransport>();
+        }
+
+        private PurrTransport GetPurrTransport(bool createIfMissing = true)
         {
             EnsureManager();
             if (_cachedManager == null) return null;
             if (_cachedManager.transport is PurrTransport purr) return purr;
             var comp = _cachedManager.GetComponent<PurrTransport>();
-            if (comp == null)
+            if (comp == null && createIfMissing)
             {
                 comp = _cachedManager.gameObject.AddComponent<PurrTransport>();
             }
             return comp;
         }
 
-        private UDPTransport GetUDPTransport()
+        private UDPTransport GetUDPTransport(bool createIfMissing = true)
         {
             EnsureManager();
             if (_cachedManager == null) return null;
             if (_cachedManager.transport is UDPTransport udp) return udp;
             var comp = _cachedManager.GetComponent<UDPTransport>();
-            if (comp == null)
+            if (comp == null && createIfMissing)
             {
                 comp = _cachedManager.gameObject.AddComponent<UDPTransport>();
-                comp.serverPort = 5000;
+                comp.serverPort = DefaultUdpPort;
                 comp.address = "127.0.0.1";
             }
             return comp;
+        }
+
+        public GenericTransport ConfigureHostTransports()
+        {
+            Application.runInBackground = true;
+
+            var purr = GetPurrTransport(createIfMissing: true);
+            if (purr != null)
+            {
+                if (string.IsNullOrWhiteSpace(purr.roomName))
+                {
+                    purr.roomName = !string.IsNullOrWhiteSpace(_fallbackRoomName) ? _fallbackRoomName : DefaultRoomCode;
+                }
+                purr.attemptDirectConnection = true;
+                purr.masterServer = DefaultMasterServerUrl;
+                purr.SetServer(default);
+            }
+
+            var udp = GetUDPTransport(createIfMissing: false);
+            if (udp != null && udp.serverPort == 0)
+            {
+                udp.serverPort = DefaultUdpPort;
+            }
+
+            var composite = GetCompositeTransport();
+            if (composite != null)
+            {
+                composite.ClearServerTransportFilter();
+                composite.SetClientTransport<LocalTransport>();
+                return composite.clientTransport;
+            }
+
+            return _cachedManager != null ? _cachedManager.transport : null;
+        }
+
+        public GenericTransport ConfigureClientTransports()
+        {
+            Application.runInBackground = true;
+
+            var composite = GetCompositeTransport();
+            if (_connectViaDirectUdp)
+            {
+                var udp = GetUDPTransport(createIfMissing: true);
+                if (composite != null && udp != null)
+                {
+                    composite.SetClientTransport<UDPTransport>();
+                    return composite.clientTransport;
+                }
+                return udp;
+            }
+
+            var purr = GetPurrTransport(createIfMissing: true);
+            if (purr != null)
+            {
+                if (string.IsNullOrWhiteSpace(purr.roomName))
+                {
+                    purr.roomName = !string.IsNullOrWhiteSpace(_fallbackRoomName) ? _fallbackRoomName : DefaultRoomCode;
+                }
+                purr.attemptDirectConnection = true;
+                purr.masterServer = DefaultMasterServerUrl;
+            }
+
+            if (composite != null)
+            {
+                composite.SetClientTransport<PurrTransport>();
+                return composite.clientTransport;
+            }
+
+            return purr;
         }
 
         public void StartHost()
@@ -207,16 +350,8 @@ namespace Game.Network.Services
 
         private void ExecuteStartHost()
         {
-            var purr = GetPurrTransport();
-            if (purr != null)
-            {
-                if (string.IsNullOrWhiteSpace(purr.roomName))
-                {
-                    purr.roomName = !string.IsNullOrWhiteSpace(_fallbackRoomName) ? _fallbackRoomName : "TPOB-ROOM";
-                }
-                purr.attemptDirectConnection = true;
-                purr.masterServer = "https://purrtransport.purrservers.com/";
-            }
+            _connectViaDirectUdp = false;
+            ConfigureHostTransports();
 
             _cachedManager.StartServer();
             _cachedManager.StartClient();
@@ -273,17 +408,7 @@ namespace Game.Network.Services
 
         private void ExecuteStartClient()
         {
-            var purr = GetPurrTransport();
-            if (purr != null)
-            {
-                if (string.IsNullOrWhiteSpace(purr.roomName))
-                {
-                    purr.roomName = !string.IsNullOrWhiteSpace(_fallbackRoomName) ? _fallbackRoomName : "TPOB-ROOM";
-                }
-                purr.attemptDirectConnection = true;
-                purr.masterServer = "https://purrtransport.purrservers.com/";
-            }
-
+            ConfigureClientTransports();
             _cachedManager.StartClient();
 
             if (_cachedManager.clientState == ConnectionState.Connected)
@@ -294,23 +419,113 @@ namespace Game.Network.Services
 
         public void StartClient(string address, ushort port)
         {
-            var purr = GetPurrTransport();
-            if (purr != null)
+            if (TryParseDirectEndpoint(address, port, out string parsedIp, out ushort parsedPort))
             {
-                RoomName = address;
+                _connectViaDirectUdp = true;
+                ServerAddress = parsedIp;
+                ServerPort = parsedPort;
             }
             else
             {
-                ServerAddress = address;
-                ServerPort = port;
+                _connectViaDirectUdp = false;
+                RoomName = address;
             }
+
             StartClient();
         }
 
-        public void StartClientWithRoom(string roomName)
+        public void StartClientWithRoom(string roomNameOrAddress)
         {
-            RoomName = roomName;
+            if (TryParseDirectEndpoint(roomNameOrAddress, ServerPort, out string parsedIp, out ushort parsedPort))
+            {
+                _connectViaDirectUdp = true;
+                ServerAddress = parsedIp;
+                ServerPort = parsedPort;
+            }
+            else
+            {
+                _connectViaDirectUdp = false;
+                RoomName = roomNameOrAddress;
+            }
+
             StartClient();
+        }
+
+        private string ResolveConnectionRouteSummary()
+        {
+            if (!IsConnected || _cachedManager == null)
+            {
+                return "Offline";
+            }
+
+            var purr = GetPurrTransport(createIfMissing: false);
+            var composite = GetCompositeTransport();
+
+            if (IsServer)
+            {
+                if (purr != null && purr.p2pConnectionCount > 0)
+                {
+                    return "Host RAM + P2P UDP";
+                }
+                if (purr != null && purr.listenerState == ConnectionState.Connected)
+                {
+                    return string.IsNullOrEmpty(purr.region) ? "Host RAM + Relay" : $"Host RAM + Relay ({purr.region})";
+                }
+                return "Host (Local RAM)";
+            }
+
+            if (composite != null && composite.clientTransport is UDPTransport)
+            {
+                return "LAN Directa (UDP)";
+            }
+
+            if (purr != null)
+            {
+                switch (purr.clientSessionLink)
+                {
+                    case PurrTransport.SessionLink.P2P:
+                        return "Online P2P Directo";
+                    case PurrTransport.SessionLink.Relay:
+                        return string.IsNullOrEmpty(purr.region) ? "Online Vía Relay" : $"Online Relay ({purr.region})";
+                    case PurrTransport.SessionLink.Resolving:
+                        return "Negociando P2P...";
+                }
+            }
+
+            return "Conectado";
+        }
+
+        private int ResolveCurrentPingMs()
+        {
+            if (!IsConnected || _cachedManager == null)
+            {
+                return 0;
+            }
+
+            var purr = GetPurrTransport(createIfMissing: false);
+            if (IsServer)
+            {
+                if (purr != null && purr.hostRelayRoundTripTime >= 0)
+                {
+                    return purr.hostRelayRoundTripTime;
+                }
+                return 0;
+            }
+
+            var composite = GetCompositeTransport();
+            if (composite != null && composite.clientTransport is LocalTransport)
+            {
+                return 0;
+            }
+
+            if (purr != null)
+            {
+                int rtt = purr.GetRoundTripTime(default, false);
+                if (rtt >= 0) return rtt;
+                if (purr.clientRelayRoundTripTime >= 0) return purr.clientRelayRoundTripTime;
+            }
+
+            return 0;
         }
 
         private bool _isDisconnecting;
@@ -382,7 +597,9 @@ namespace Game.Network.Services
             GameObject prefabToSpawn = _lobbyPrefab;
             if (prefabToSpawn != null)
             {
-                var instance = UnityEngine.Object.Instantiate(prefabToSpawn);
+                var instance = _prefabInjector != null
+                    ? _prefabInjector.InstantiateAndInject(prefabToSpawn, Vector3.zero, Quaternion.identity)
+                    : UnityEngine.Object.Instantiate(prefabToSpawn);
                 _cachedManager.Spawn(instance);
             }
             else

@@ -30,6 +30,11 @@ namespace Game.Gameplay.Rooms
         [ShowInInspector]
         public bool IsSatisfied => _rootCondition != null && _rootCondition.IsSatisfied;
 
+        public ConditionBase RootCondition => _rootCondition;
+        public SlidingDoor ExitDoor => _exitDoor;
+        public bool AutoCompleteRoom => _autoCompleteRoom;
+        public RoomController RoomController => _roomController;
+
         private IRoomController _injectedRoomController;
 
         [Inject]

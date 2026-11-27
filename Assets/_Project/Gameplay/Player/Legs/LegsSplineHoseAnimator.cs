@@ -85,6 +85,7 @@ namespace Game.Gameplay.Player.Legs
             _restAnchor = restAnchor;
             _bones = bones;
             _hasValidBindPose = false;
+            InvalidateSolveCache();
             EnsureBuffers();
         }
 
@@ -170,10 +171,12 @@ namespace Game.Gameplay.Player.Legs
             {
                 _hasValidBindPose = true;
             }
+            InvalidateSolveCache();
         }
 
         public void RestoreRestBones()
         {
+            InvalidateSolveCache();
             if (_bones == null || _restBoneLocalPositions == null || _restBoneLocalRotations == null) return;
             for (int i = 0; i < 13; i++)
             {
@@ -191,6 +194,7 @@ namespace Game.Gameplay.Player.Legs
         public void Initialize(Vector3 initialFootWorldPos, Transform characterTransform)
         {
             EnsureBuffers();
+            InvalidateSolveCache();
             _currentFootPos = initialFootWorldPos;
             _plantedFootPos = initialFootWorldPos;
             _stepStartFootPos = initialFootWorldPos;
@@ -206,12 +210,44 @@ namespace Game.Gameplay.Player.Legs
             }
         }
 
+        [NonSerialized] private Vector3 _prevP0;
+        [NonSerialized] private Vector3 _prevP1;
+        [NonSerialized] private Vector3 _prevP2;
+        [NonSerialized] private Vector3 _prevP3;
+        [NonSerialized] private Vector3 _prevGroundNorm;
+        [NonSerialized] private Quaternion _prevCharRot;
+        [NonSerialized] private bool _hasSolvedOnce;
+
+        public void InvalidateSolveCache()
+        {
+            _hasSolvedOnce = false;
+        }
+
         public void SolveSplineHose(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 groundNorm, Transform characterTransform)
         {
             EnsureBuffers();
             if (_bones == null || _bones.Length < 13) return;
 
             Quaternion charRot = characterTransform != null ? characterTransform.rotation : Quaternion.identity;
+
+            if (_hasSolvedOnce &&
+                (p0 - _prevP0).sqrMagnitude < 0.00000025f &&
+                (p1 - _prevP1).sqrMagnitude < 0.00000025f &&
+                (p2 - _prevP2).sqrMagnitude < 0.00000025f &&
+                (p3 - _prevP3).sqrMagnitude < 0.00000025f &&
+                (groundNorm - _prevGroundNorm).sqrMagnitude < 0.00001f &&
+                Mathf.Abs(Quaternion.Dot(charRot, _prevCharRot)) > 0.99999f)
+            {
+                return;
+            }
+
+            _prevP0 = p0;
+            _prevP1 = p1;
+            _prevP2 = p2;
+            _prevP3 = p3;
+            _prevGroundNorm = groundNorm;
+            _prevCharRot = charRot;
+            _hasSolvedOnce = true;
 
             // 1. Fine-sample the Cubic Bezier curve to measure true arc-length (Zero GC)
             _arcFineSamples[0] = p0;
@@ -443,6 +479,10 @@ namespace Game.Gameplay.Player.Legs
         [SerializeField] private float _raycastDistance = 1.6f;
 
         [Group("Detección de Terreno")]
+        [Tooltip("Altura desde la suela física hasta el hueso del pie (Bone.013) para que la suela apoye al ras del piso sin enterrarse ni flotar")]
+        [SerializeField] private float _footGroundOffset = 0.224f;
+
+        [Group("Detección de Terreno")]
         [SerializeField] private LayerMask _groundLayer = ~0;
 
         [Group("Bamboleo y Amortiguación")]
@@ -492,7 +532,7 @@ namespace Game.Gameplay.Player.Legs
         [SerializeField] private float _animationTimeScale = 1.0f;
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "▶ Simular Caminata Infinita (Toggle)")]
+        [Button(ButtonSizes.Medium, "Simular Caminata Infinita (Toggle)")]
         public void ToggleSimulateWalk()
         {
             if (Application.isPlaying)
@@ -529,7 +569,7 @@ namespace Game.Gameplay.Player.Legs
         }
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "⏭ Avanzar 1 Fotograma (+16ms)")]
+        [Button(ButtonSizes.Medium, "Avanzar 1 Fotograma (+16ms)")]
         public void StepForwardOneFrame()
         {
             float stepDt = 0.01666f;
@@ -563,7 +603,7 @@ namespace Game.Gameplay.Player.Legs
         }
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "⚡ Probar Patada")]
+        [Button(ButtonSizes.Medium, "Probar Patada")]
         public void TriggerSimulateKick()
         {
             if (Application.isPlaying)
@@ -583,7 +623,7 @@ namespace Game.Gameplay.Player.Legs
         }
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "🦘 Probar Salto / En el Aire (Toggle)")]
+        [Button(ButtonSizes.Medium, "Probar Salto / En el Aire (Toggle)")]
         public void ToggleSimulateAirborne()
         {
             if (Application.isPlaying)
@@ -625,7 +665,7 @@ namespace Game.Gameplay.Player.Legs
         }
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "🔄 Resetear a Pose de Reposo")]
+        [Button(ButtonSizes.Medium, "Resetear a Pose de Reposo")]
         public void ResetToRestPose()
         {
             _isSimulatingWalk = false;
@@ -672,7 +712,7 @@ namespace Game.Gameplay.Player.Legs
         }
 
         [Group("Simulación y Pruebas en Editor (Odin/TriInspector)")]
-        [Button(ButtonSizes.Medium, "🔍 Auto-Buscar Huesos de Patas y Chasis")]
+        [Button(ButtonSizes.Medium, "Auto-Buscar Huesos de Patas y Chasis")]
         public void AutoFindLegBonesAndChassis()
         {
             if (_controller == null)
@@ -908,6 +948,17 @@ namespace Game.Gameplay.Player.Legs
             {
                 _controller.OnKicked += HandleKicked;
             }
+
+            if (_legs != null)
+            {
+                for (int i = 0; i < _legs.Length; i++)
+                {
+                    if (_legs[i] != null)
+                    {
+                        _legs[i].InvalidateSolveCache();
+                    }
+                }
+            }
         }
 
         private void OnDisable()
@@ -1040,7 +1091,7 @@ namespace Game.Gameplay.Player.Legs
             _previousPosition = currentPos;
             _hasPreviousPosition = true;
 
-            bool isGrounded = (_controller == null || _controller.IsGrounded || CheckGroundedFallback()) && !_isSimulatingAirborne;
+            bool isGrounded = (_controller != null ? _controller.IsGrounded : CheckGroundedFallback()) && !_isSimulatingAirborne;
             Vector3 linearVelocity = Vector3.zero;
 
             if (_rigidbody != null && !_rigidbody.isKinematic && _rigidbody.linearVelocity.sqrMagnitude > 0.001f)
@@ -1792,7 +1843,7 @@ namespace Game.Gameplay.Player.Legs
                 if (hit.collider == null) continue;
                 if (hit.collider.transform.root == transform.root) continue;
 
-                groundPoint = hit.point;
+                groundPoint = hit.point + hit.normal * _footGroundOffset;
                 leg.GroundNormal = hit.normal;
                 foundGround = true;
                 break;
@@ -1802,7 +1853,7 @@ namespace Game.Gameplay.Player.Legs
             {
                 // Fallback: If no floor collider detected (e.g. in Prefab Stage / editor preview or mid-air void),
                 // ground feet on the character base contact plane
-                groundPoint = projectedPos;
+                groundPoint = projectedPos + transform.up * _footGroundOffset;
                 leg.GroundNormal = transform.up;
             }
 

@@ -517,6 +517,11 @@ namespace Game.Gameplay.Player.Robot
             }
         }
 
+        private LegsController _cachedColliderLegsRef;
+        private TorsoController _cachedColliderTorsoRef;
+        private Collider[] _cachedLegsColliders;
+        private Collider[] _cachedTorsoColliders;
+
         private void RebuildContext()
         {
             EnsureReferences();
@@ -530,6 +535,18 @@ namespace Game.Gameplay.Player.Robot
             if (_socket == null && _legs.FusionSocket != null)
             {
                 _socket = _legs.FusionSocket;
+            }
+
+            if (_cachedColliderLegsRef != _legs || _cachedLegsColliders == null)
+            {
+                _cachedColliderLegsRef = _legs;
+                _cachedLegsColliders = _legs.GetComponentsInChildren<Collider>();
+            }
+
+            if (_cachedColliderTorsoRef != _torso || _cachedTorsoColliders == null)
+            {
+                _cachedColliderTorsoRef = _torso;
+                _cachedTorsoColliders = _torso.GetComponentsInChildren<Collider>();
             }
 
             Rigidbody legsRb = _legs.GetComponent<Rigidbody>();
@@ -547,7 +564,9 @@ namespace Game.Gameplay.Player.Robot
                 torsoRb,
                 legsMass,
                 torsoMass,
-                canSimulate
+                canSimulate,
+                _cachedLegsColliders,
+                _cachedTorsoColliders
             );
         }
 

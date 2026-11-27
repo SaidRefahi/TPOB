@@ -9,206 +9,142 @@ tags:
   - solid
   - zerogc
 created: 2026-09-16
-updated: 2026-09-16
+updated: 2026-11-24
 ---
 
 # 🏛️ Informe de Arquitectura de Software: Two Pilots, One Robot (TPOB)
 
-Este documento define la arquitectura técnica del proyecto, diseñada bajo el **Master Engineering Manifesto** (Cero Garbage Collection en rutas calientes, encapsulación estricta, desacoplamiento por interfaces y Ultra-KISS) e integrando de forma cohesiva la suite de addons instalados: **PurrNet**, **VContainer**, **UniTask**, **Cinemachine 3.x**, **DOTween** y **Tri-Inspector**.
+Este documento define la arquitectura técnica actual del proyecto en **Unity 6000.3.7f1 (URP)**, diseñada bajo principios estrictos de **Zero-GC en rutas calientes**, grafo acíclico de ensamblados (`.asmdef`), inversión de dependencias y serialización determinista, integrando **PurrNet**, **VContainer**, **UniTask**, **Cinemachine 3.x**, **DOTween** y **Tri-Inspector**.
 
 ---
 
-## 🌐 1. Topología de Red y Física con PurrNet
+## 🌐 1. Topología de Red y Física Autoritativa con PurrNet
 
-TPOB adopta un modelo **Servidor-Autoritativo con Simulación de Física Centralizada**. Ningún cliente simula la física autoritativa localmente para evitar discrepancias numéricas en PhysX.
+TPOB opera bajo un modelo **Listen Server Autoritativo con Simulación Física Centralizada** (más un **Modo Local** offline que reutiliza exactamente la misma lógica mediante `bool isSimulated = !isSpawned || isServer`).
 
+```text
+       CLIENTE REMOTO (Owner)                  HOST / SERVIDOR PURRNET
+   ┌───────────────────────────┐            ┌───────────────────────────┐
+   │ UnityEngine.InputSystem   │            │ Recibe RPCs + Valida Seq  │
+   │  ↳ Muestreo en Update()   │            │  ↳ FixedUpdate PhysX      │
+   │  ↳ ITick.OnTick()         │            │  ↳ Evalua Puzzles/Agarre  │
+   └─────────────┬─────────────┘            └─────────────┬─────────────┘
+                 │ IPacked + QuantizedPacking             │
+                 │ • Continuo: Channel.Unreliable         │
+                 │ • Discreto: Channel.ReliableOrdered    │
+                 └───────────────────►────────────────────┘
+                                                          │
+                                                          ▼
+                                        ┌───────────────────────────────────┐
+                                        │ NetworkTransform + SyncVar<T>     │
+                                        │ + ObserversRpc (Payloads IPacked) │
+                                        └─────────────────┬─────────────────┘
+                                                          ▼
+                                        ┌───────────────────────────────────┐
+                                        │ Cliente Remoto: Interpolacion     │
+                                        │ (Rigidbody.isKinematic = true)    │
+                                        │ + Spline IK Procedural Local      │
+                                        └───────────────────────────────────┘
 ```
-       CLIENTE 1 (Piernas)                   SERVIDOR PURRNET                   CLIENTE 2 (Torso)
-   ┌───────────────────────────┐         ┌───────────────────────┐         ┌───────────────────────────┐
-   │ UnityEngine.InputSystem   │         │ PurrNet onTick Engine │         │ UnityEngine.InputSystem   │
-   │  ↳ ReadValue<Vector2>()   │         │  ↳ Procesa InputData  │         │  ↳ ReadValue<Vector2>()   │
-   │  ↳ Empaqueta struct       │         │  ↳ Simula PhysX World │         │  ↳ Empaqueta struct       │
-   └─────────────┬─────────────┘         └───────────┬───────────┘         └─────────────┬─────────────┘
-                 │ ServerRpc(Unreliable)             │                           │ ServerRpc(Unreliable)
-                 ▼                                   ▼                           ▼
-          [InputData Struct] ────────────────► (Ejecuta Comandos) ◄────────────── [InputData Struct]
-                                                     │
-                                                     ▼
-                                    ┌─────────────────────────────────┐
-                                    │ NetworkTransform / NetworkRigid │
-                                    │ (Replica estados interpolados)  │
-                                    └────────────────┬────────────────┘
-                                                     │
-                             ┌───────────────────────┴───────────────────────┐
-                             ▼                                               ▼
-               ┌───────────────────────────┐                   ┌───────────────────────────┐
-               │ Cliente 1: Interpolación  │                   │ Cliente 2: Interpolación  │
-               │ (Rigidbody.isKinematic)   │                   │ (Rigidbody.isKinematic)   │
-               └───────────────────────────┘                   └───────────────────────────┘
-```
 
-### Reglas de Implementación en Red:
-1. **Input Structs (Zero Allocations):**
-   * Cada cliente lee el hardware en `Update()` a través del `UnityEngine.InputSystem`.
-   * En el evento de tick de red (`onTick`), se empaquetan en un `struct LegsInputData` o `struct TorsoInputData` serializable por valor (cero asignación en heap).
-   * Se transmiten mediante `[ServerRpc(Channel.Unreliable)]` para minimizar la latencia.
-2. **Kinematic en Clientes:**
-   * En los clientes que no son servidor, todos los `Rigidbody` de entidades interactivas y jugadores se marcan como `isKinematic = !isServer`.
-   * La posición y rotación se suavizan mediante el componente nativo `NetworkTransform` de PurrNet (interpolación de buffers).
-3. **Fusión en Servidor:**
-   * Al fusionarse, el servidor emparenta el transform de Torso al socket receptor de Piernas.
-   * El `Rigidbody` de Torso se desactiva o congela, sumando su masa al `Rigidbody` de Piernas.
-   * El servidor continúa recibiendo los comandos de apuntado y agarre del Jugador 2 y los aplica localmente en el sub-transform del Torso montado.
+### Reglas de Implementación en Red Actuales:
+1. **Transporte (`PurrTransport` P2P + Relay):**
+   * `NetworkService` gestiona salas por código (`TPOB-XXXX`) sobre `PurrTransport` con `attemptDirectConnection = true` (NAT Punchthrough UDP directo entre PCs y fallback automático a Relay si el firewall lo impide). Ver detalle completo en [[10_Sistema_Online_y_Arquitectura_de_Red]] y plan de optimización en [[11_Plan_Maestro_y_Guia_Online]].
+2. **Empaquetado Binario Manual (`IPacked` + `QuantizedPacking`):**
+   * Todos los paquetes de red (`LegsInputData`, `TorsoInputData`, `PlayerCommandPacket`, `NetworkAudioPayload`, `LobbyStatePacket`, `KickEffectPayload`, `KickImpactPayload`, `QuantizedPositionPayload`) implementan `IPacked` manualmente y se registran en `GamePackerInitializer`, eliminando reflexión y reduciendo cada input a **3–5 bytes**.
+   * Control de orden mediante número de secuencia circular de 8 bits (`Sequence`) y redundancia de parada (`IdleStopRedundancyTicks = 3`).
+3. **Sin `NetworkRigidbody` — `NetworkTransform` + `Rigidbody` Cinemático en Clientes:**
+   * En clientes remotos (`!isServer`), todo `Rigidbody` se marca `isKinematic = true`.
+   * La posición y rotación se replican mediante `NetworkTransform`.
+4. **Fusión y Swap de Roles en Servidor:**
+   * Al fusionarse (`FusionStrategy`), el servidor apaga `_networkTransform.enabled = false` en el Torso, lo emparenta al `FusionSocket` de Piernas, suma su masa y replica el giro superior mediante `SyncVar<Quaternion> _syncedFusedRotation`.
+   * `TPOBPlayerSpawner.SwapRolesOnServer()` permite intercambiar la propiedad (`GiveOwnership`) de **Piernas** y **Torso** en caliente tanto en el Lobby como desde el menú de Pausa, reseteando colas en `OnOwnerChanged`.
 
 ---
 
-## 💉 2. Inyección de Dependencias con VContainer
+## 💉 2. Inyección de Dependencias con VContainer y Ensamblados (`.asmdef`)
 
-Siguiendo el principio del Manifiesto de Ingeniería: *"Prefer Dependency Inversion and Service Locator over Singletons"*, se eliminan por completo los Singletons estáticos con `DontDestroyOnLoad` y estados globales mutables. La resolución de dependencias se gestiona mediante la jerarquía de scopes de **VContainer**:
+El código se divide en capas estrictas sin dependencias circulares:
+* **`Game.Core`:** Interfaces, structs `IPacked`, `QuantizedPacking`, `GamePackerInitializer`, comandos puros, eventos, `AudioService`, `SettingsService` y `LocalizationService`.
+* **`Game.Network`:** `GameLifetimeScope`, `RoomLifetimeScope`, `NetworkService`, `LevelManager`, `LobbyService`, `LobbyNetworkController`, `PlayerRegistry`, `NetworkEventRelay`, `NetworkAudioRelay` y `NetworkPrefabInjector`.
+* **`Game.Gameplay`:** `LegsController`, `TorsoController`, `LegsSplineHoseAnimator`, `TorsoProceduralArms`, `RobotCoordinator`, interactuables, condiciones `Composite` y presentadores MVP de UI.
+* **`Game.Editor` / `Game.Editor.Tests`:** Constructores procedurales de salas/UI, auditores, ciclo de vida de PlayMode y suite de **Unit Tests EditMode**.
 
-```
+```text
                        ┌──────────────────────────────────────┐
                        │          GameLifetimeScope           │  (Root Scope - DontDestroyOnLoad)
-                       │  • INetworkService                   │
-                       │  • ILobbyService (Pure C# Domain)    │
-                       │  • IPlayerRegistry                   │
-                       │  • IAudioService                     │
-                       │  • ISettingsService                  │
-                       │  • IGameEventBus                     │
+                       │  • IGameEventBus / IGameManager      │
+                       │  • INetworkService / ILobbyService   │
+                       │  • IPlayerRegistry / ILevelManager   │
+                       │  • IAudioService / ISettingsService  │
                        └──────────────────┬───────────────────┘
                                           │
-                                          ▼ (Hereda e inyecta en cada escena)
+                                          ▼ (Parent Scope Inheritance)
                        ┌──────────────────────────────────────┐
-                       │          RoomLifetimeScope           │  (Scene Scope - Nivel de Sala)
-                       │  • RoomController                    │
-                       │  • IRoomCompletionEvaluator          │
-                       │  • CinemachineTargetGroupCoordinator │
-                       │  • SpawnPointManager                 │
+                       │          RoomLifetimeScope           │  (Scene Scope - Room_1..Room_5)
+                       │  • IRoomController / IRobotCoordinator│
+                       │  • ICheckpointSystem / IRespawnCoord │
+                       │  • TPOBPlayerSpawner                 │
+                       │  • INetworkPrefabInjector            │
                        └──────────────────────────────────────┘
 ```
 
-### Ventajas de VContainer frente a Singletons:
-* **Desacoplamiento Total:** Los controladores de sala, presentadores de UI y jugadores reciben interfaces (`IPlayerRegistry`, `ILobbyService`, `IGameEventBus`) estrictamente por constructor o método `[Inject]`, eliminando búsquedas en caliente y facilitando pruebas unitarias.
-* **Ciclo de Vida Limpio:** Al descargar una sala y cargar la siguiente, el `RoomLifetimeScope` destruye limpiamente sus suscripciones sin dejar referencias colgantes en memoria.
-
-### 🛡️ Patrón Arquitectónico: Separación de Servicios de Dominio vs. Entidades Volátiles de Red
-Un error común en redes autoritativas es registrar `MonoBehaviour` de red (`NetworkBehaviour`) directamente en el contenedor raíz IoC (`builder.RegisterComponent(mono)`). Dado que PurrNet destruye todos los GameObjects de red de una sesión al desconectar (`HierarchyPool.Dispose`), el contenedor queda con referencias a objetos muertos de Unity (dangling references).
-
-TPOB implementa una **Inversión de Dependencias en 4 Capas**:
-1. **Abstracción Formal (`ILobbyService`):** Expone contratos limpios y agnósticos al motor de red (`SelectRole`, `ToggleReady`, eventos de sincronización).
-2. **Servicio de Dominio C# Puro (`LobbyService`):** Clase C# pura administrada por VContainer (`Lifetime.Singleton`), persistente durante toda la ejecución de la app. Gestiona el estado lógico y expone `BindNetworkController(ILobbyNetworkHandler)` y `UnbindNetworkController(ILobbyNetworkHandler)`.
-3. **Ejecutor de Red Volátil (`LobbyNetworkController`):** Prefab instanciado y spawneado dinámicamente por PurrNet solo cuando una sesión de host/cliente está activa. En `OnSpawned()` se enlaza al servicio; en `OnDespawned()` se desenlaza de forma segura.
-4. **Capa de Presentación (`LobbyPresenter` & `LobbyView`):** Consume únicamente `ILobbyService` inyectado por VContainer. Permanece 100% inmune a desconexiones, reconexiones o destrucciones de jerarquías de red.
+### Separación Dominio Persistente vs. Red Volátil:
+* `LobbyService` (C# puro en `GameLifetimeScope`) sobrevive desconexiones; `LobbyNetworkController` (`NetworkBehaviour` efímero) se enlaza en `OnSpawned()` y se desenlaza en `OnDespawned()`.
+* En clientes remotos, donde PurrNet instancia prefabs fuera del contenedor IoC, los `NetworkBehaviour` invocan `NetworkPrefabInjector.TryInjectFromActiveScope(gameObject)` en `OnSpawned()`.
 
 ---
 
-## ⚡ 3. Asincronismo de Alto Rendimiento con UniTask
+## ⚡ 3. Asincronismo Zero-GC con UniTask
 
-Las corrutinas tradicionales de Unity (`IEnumerator`) generan recolección de basura innecesaria por la creación de objetos de yield (`new WaitForSeconds(...)`).
-
-TPOB adopta **UniTask** en todas las operaciones asíncronas:
-* **Carga de Escenas en Red:**
-  ```csharp
-  public async UniTask LoadRoomAsync(string roomSceneName, CancellationToken ct) {
-      await _networkManager.sceneModule.LoadSceneAsync(roomSceneName, _sceneSettings);
-      await UniTask.Yield(PlayerLoopTiming.LastPostLateUpdate, ct);
-  }
-  ```
-* **Transiciones y Delays Zero-GC:** Las transiciones de pantalla, secuencias de respawn y pausas de puertas mecánicas utilizan `UniTask.Delay(TimeSpan, cancellationToken: this.GetCancellationTokenOnDestroy())`.
-* **Cancelación Garantizada:** Cualquier tarea en vuelo se cancela automáticamente cuando el objeto se desactiva o destruye (`OnDisable`/`OnDestroy`), previniendo errores de referencia nula.
+Se prohíben las corrutinas `IEnumerator` en favor de **UniTask**:
+* **Carga de Escenas (`LevelManager`):** Soporta tanto transición sincronizada por `networkManager.sceneModule.LoadSceneAsync(...)` en Online como `SceneManager.LoadSceneAsync(...)` en **Modo Local** (`IsLocalMode`).
+* **Respawn y Transiciones (`RespawnCoordinator`):** Uso de `UniTask.Delay` vinculado a `CancellationToken` de destrucción para evitar referencias colgantes al cambiar de sala.
 
 ---
 
-## 🎥 4. Sistema de Cámara Dinámico con Cinemachine 3.x
+## 🎥 4. Cámara Cinemachine 3.x y Legibilidad Espacial
 
-El juego presenta un desafío visual único: alternar entre un único avatar (Robot Fusionado) y dos entidades que pueden distanciarse por extremos opuestos de la sala (Piernas y Torso Separados).
-
-```
-   ESTADO FUSIONADO                                 ESTADO SEPARADO
-┌───────────────────────┐              ┌─────────────────────────────────────────┐
-│ CinemachineCamera     │              │ CinemachineCamera                       │
-│  ↳ Target: Robot      │              │  ↳ Target: CinemachineTargetGroup       │
-│  ↳ Zoom cercano       │              │      ├─ Target A: Piernas (Weight: 1)   │
-│  ↳ Encuadre centrado  │              │      └─ Target B: Torso   (Weight: 1)   │
-│                       │              │  ↳ Zoom dinámico según separación       │
-└───────────────────────┘              └─────────────────────────────────────────┘
-```
-
-1. **`CinemachineTargetGroup`:**
-   * En **Separación**, tanto Piernas como Torso son miembros activos del `TargetGroup` con peso `1.0`. La cámara adapta automáticamente el encuadre (FOV o tamaño ortográfico) para mantener a ambos jugadores siempre visibles en pantalla.
-   * En **Fusión**, el peso de Torso pasa a `0` y la cámara se enfoca con un encuadre más ajustado e inmersivo en el Robot.
-2. **Screen Shake con `CinemachineImpulseSource`:**
-   * La patada de Piernas (`KickCommand`), el impacto de caídas pesadas y el golpe de compuertas emiten impulsos físicos sin escribir código custom de sacudida de cámara.
+1. **`CinemachineTargetGroup` Adaptativo:** En Separación encuadra a ambos pilotos; en Fusión concentra el peso en el robot unificado.
+2. **`CinemachineImpulseSource`:** Sacudidas físicas en patadas cargadas, impactos de catapulta, demolición de muros y acople de fusión.
+3. **Visibilidad Garantizada tras Obstáculos:**
+   * `WallTransparencyCoordinator`: atenúa dinámicamente muros que ocluyen la línea de visión cámara-jugador.
+   * `PlayerXRaySilhouette`: renderiza siluetas diferenciadas por color (cian para Piernas, naranja para Torso) mediante `RaycastNonAlloc` temporizado cuando quedan detrás de geometría.
 
 ---
 
-## ✨ 5. Juicing Procedural con DOTween
+## 🦿 5. Animación Procedural Analítica y Juicing con DOTween
 
-Las retroalimentaciones estéticas y táctiles que no involucran colisiones físicas de PhysX se delegan a **DOTween**:
-* **Sensación de Pulsadores:** Efecto de hundimiento elástico (`transform.DOMoveY(...)`) con easing `EaseOutQuad`.
-* **Compuertas y Puentes:** Animación de apertura mediante interpolación procedural precisa iniciada tras el evento de red.
-* **Haz Magnético de Torso:** Pulsación de escala en el indicador visual mientras atrae objetos metálicos.
-* **Efecto Snap de Fusión:** Un ligero escalado tipo `PunchScale` al completarse el acople para otorgar peso y satisfacción al impacto visual.
+* **Curvas Bézier Cúbicas (`LegsSplineHoseAnimator` & `TorsoProceduralArms`):** Resuelven en `LateUpdate` los 52 huesos de las 4 patas tipo manguera y los brazos/dedos articulados del Torso en $O(1)$ con **0 B GC Alloc** y **0 bytes/s de ancho de banda óseo** (calculado localmente en cada par a partir del movimiento sincronizado).
+* **DOTween & Feedback:** Hundimiento elástico de `TargetButton` / `WeightPlatform`, apertura de `SlidingDoor`, rayo tractor (`MagneticBeamVisualizer`), arco de patada (`KickTrajectoryVisualizer`), arco de catapulta (`CatapultTrajectoryVisualizer`) y pulido de botones UI (`UIButtonPolish`).
 
 ---
 
-## 🛠️ 6. Ergonomía del Inspector con Tri-Inspector
+## 🌍 6. Localización, Input Rebinding y Persistencia
 
-Para evitar la creación de custom inspectors farragosos y acelerar el testeo directo:
-* **Agrupación Limpia:** Uso de `[Title]`, `[Group("Física")]` y `[Group("Red")]` en scripts de gameplay.
-* **Botones de Runtime:**
-  ```csharp
-  [TriInspector.Button("Simular Fusión")]
-  private void DebugForceFuse() => RequestFusionServerRpc();
-
-  [TriInspector.Button("Completar Sala")]
-  private void DebugCompleteRoom() => ForceCompleteRoom();
-  ```
-* **Inspección en Tiempo Real:** Visualización de estados (`SyncVar`) con `[ShowInInspector]` sin romper la encapsulación de variables privadas.
+* **`LocalizationService`:** Diccionario en memoria con cambio instantáneo **Español / Inglés** notificado por evento `OnLanguageChanged`.
+* **`SettingsService` + `InputRebindRowUI`:** Persistencia de audio, video, sensibilidad y overrides JSON de `InputActionAsset` para teclado y gamepad, acompañado de `UIInputModuleFixer` para evitar duplicación de `EventSystem`.
 
 ---
 
-## 🧩 7. Patrones de Diseño de Software
+## 🧩 7. Patrones de Diseño en Runtime
 
-### 1. Patrón Command (Encapsulamiento de Acciones)
-* **Objetivo:** Desacoplar la recepción de entradas del transporte de red y de la ejecución física.
-* **Contrato:**
-  ```csharp
-  public interface IPlayerCommand {
-      void Execute(PlayerContext context);
-  }
-  ```
-* **Comandos Clave:** `MoveCommand`, `JumpCommand`, `KickCommand`, `GrabCommand`, `ThrowCommand`, `ClimbCommand`, `FuseCommand`, `SeparateCommand`.
-* Permite añadir nuevas habilidades creando una clase/struct que implemente `IPlayerCommand` sin modificar el código de red.
-
-### 2. Patrón Strategy (Fusión y Comportamiento)
-* `RobotCoordinator` conmuta la estrategia activa mediante `IRobotStrategy`:
-  * `FusionStrategy`: Unifica los inputs en una entidad motriz única.
-  * `SeparationStrategy`: Desglosa los inputs en canales físicos independientes.
-
-### 3. Patrón Observer (Bus de Eventos de Red)
-* **Local:** `GameEventBus` centralizado en VContainer emite eventos de C# desacoplados.
-* **Red:** `NetworkEventRelay` intercepta eventos clave y los retransmite mediante PurrNet `[ObserversRpc(BufferLast = true)]` o `Broadcasts` (`IPackedAuto`).
-* Eventos: `PlayerDiedEvent`, `PlayerRespawnedEvent`, `RoomCompletedEvent`, `RobotFusedEvent`, `RobotSeparatedEvent`.
-
-### 4. Patrón Composite (Criterios de Sala)
-* `RoomCompletion` actúa como nodo raíz que evalúa un árbol lógico de condiciones (`ICompletionCondition`).
-* Soporta composiciones `AndCondition` y `OrCondition`:
-  * Ej: (Puerta Abierta **AND** Dos Jugadores en la Salida) **OR** (Interruptor Maestro Activado).
-
-### 5. Patrón State (Ciclo de Vida de Sala)
-* `RoomController` implementa una máquina de estados determinista:
-  `RoomInactive ➔ RoomActive ➔ RoomCompleted ➔ RoomTransitioning`.
-* Replicado en red mediante PurrNet `NetworkStateMachine` o `SyncVar<RoomState>`.
+Documentados en profundidad con UML en [[08_Patrones_de_Diseno_Gameplay]]:
+1. **Strategy:** `IRobotStrategy` (`FusionStrategy` / `SeparationStrategy`).
+2. **Command:** `IPlayerCommand` + `CommandInvoker` + `PlayerCommandPacket` (`IPacked`).
+3. **Mediator:** `RobotCoordinator` y `RespawnCoordinator`.
+4. **Factory:** `TPOBPlayerSpawner` (online y local).
+5. **Observer (Red & Local):** `[ObserversRpc]` con structs cuantizados + `GameEventBus`.
+6. **Composite:** `ConditionBase` (`AndCondition`, `OrCondition`, `TimedMechanismCondition`, `MechanismCondition`, `SocketCondition`, `ZoneTriggerCondition`) evaluado por `RoomCompletion`.
+7. **State:** `RoomController` (`SyncVar<RoomState>`).
+8. **Component:** Composición plana cumpliendo `AGY0001` (herencia máxima de 1 nivel).
+9. **Builder:** `IContainerBuilder` en `GameLifetimeScope` / `RoomLifetimeScope`.
 
 ---
 
-## 🚫 8. Directrices del Master Engineering Manifesto (Zero GC)
+## 🛡️ 8. Analizadores Estáticos Roslyn y Suite de Unit Tests
 
-1. **Cero `new` en Bucles Frecuentes:** Ni en `Update`, `FixedUpdate`, `onTick` ni en callbacks de eventos.
-2. **Queries Físicas `NonAlloc`:**
-   * Utilizar buffers preasignados: `Physics.OverlapSphereNonAlloc(center, radius, _hitBuffer, layerMask)`.
-   * Comprobación de suelo con `Physics.RaycastNonAlloc`.
-3. **Optimización Matemática:** Comparaciones de distancia con `.sqrMagnitude` en lugar de `Vector3.Distance`.
-4. **Comparación de Tags:** Utilizar `.CompareTag(...)` en lugar de `== "Tag"`.
-5. **Object Pooling Nativo:** Para partículas, fragmentos de muros destruibles y proyectiles, utilizar estrictamente `UnityEngine.Pool.ObjectPool<T>`.
+Desplegados en `Assets/Analyzers/` con severidad `error` en `.editorconfig` (ver [[09_Auditoria_Arquitectura_y_UnitTests]]):
+* **Microsoft.Unity.Analyzers:** `UNT0002` (`CompareTag`), `UNT0007`/`0008`/`0023` (null checks seguros de `UnityEngine.Object`), `UNT0028` (`Physics.*NonAlloc`), `UNT0041`/`0046` (hashes precalculados).
+* **Antigravity.Unity.Analyzers:** `AGY0001` (herencia <= 1), `AGY0002` (`[SerializeField] private`), `AGY0003` (setters privados), `AGY0011`–`AGY0016` (cero LINQ, `GetComponent`, `new`, strings, boxing o lambdas en hot paths), `AGY0021` (handlers con nombre en `+=`), `AGY0031` (`.sqrMagnitude`).
+* **EditMode Unit Tests (`Assets/_Project/Tests/Editor/`):** `CoreDomainUnitTests`, `NetworkServicesUnitTests`, `GameplayMechanicsUnitTests` y tests de ciclo de vida del Editor.

@@ -81,6 +81,15 @@ namespace Game.Gameplay.Player.Robot
             }
         }
 
+        private void OnDisable()
+        {
+            if (_punchTween != null && _punchTween.IsActive())
+            {
+                _punchTween.Kill();
+            }
+            ResetVisualJointScale();
+        }
+
         private void OnDestroy()
         {
             if (_punchTween != null && _punchTween.IsActive())

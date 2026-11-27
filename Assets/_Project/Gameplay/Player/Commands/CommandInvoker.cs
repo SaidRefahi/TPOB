@@ -2,14 +2,12 @@ using System;
 using Game.Core.Commands;
 using Game.Core.Interfaces;
 using Game.Core.Structs;
-using PurrNet;
-using PurrNet.Transports;
 using UnityEngine;
 
 namespace Game.Gameplay.Player.Commands
 {
     [DisallowMultipleComponent]
-    public sealed class CommandInvoker : NetworkBehaviour, ICommandInvoker
+    public sealed class CommandInvoker : MonoBehaviour, ICommandInvoker
     {
         public delegate void CommandPacketHandler(in PlayerCommandPacket packet, PlayerContext context);
 
@@ -58,35 +56,13 @@ namespace Game.Gameplay.Player.Commands
 
         public void Execute<TCommand>(TCommand command) where TCommand : struct, IPlayerCommand
         {
-            if (!isSpawned || isServer)
+            if (_context == null)
             {
-                command.Execute(_context);
-                OnCommandExecuted?.Invoke(command.CommandId);
+                return;
             }
-            else if (isOwner)
-            {
-                PlayerCommandPacket packet = command.ToPacket();
-                if (command.IsReliable)
-                {
-                    SendReliableCommandServerRpc(packet);
-                }
-                else
-                {
-                    SendUnreliableCommandServerRpc(packet);
-                }
-            }
-        }
 
-        [ServerRpc(Channel.Unreliable)]
-        private void SendUnreliableCommandServerRpc(PlayerCommandPacket packet, RPCInfo info = default)
-        {
-            ExecutePacket(packet);
-        }
-
-        [ServerRpc(Channel.ReliableOrdered)]
-        private void SendReliableCommandServerRpc(PlayerCommandPacket packet, RPCInfo info = default)
-        {
-            ExecutePacket(packet);
+            command.Execute(_context);
+            OnCommandExecuted?.Invoke(command.CommandId);
         }
 
         public void ExecutePacket(in PlayerCommandPacket packet)

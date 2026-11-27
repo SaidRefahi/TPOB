@@ -17,29 +17,21 @@ namespace Game.Network.Events
         private IGameEventBus _eventBus;
         private IPlayerRegistry _playerRegistry;
         private bool _isRelayingFromNetwork;
+        private bool _isSubscribed;
+
+        public bool IsRelayingFromNetwork => _isRelayingFromNetwork;
 
         [Inject]
         public void Construct(IGameEventBus eventBus = null, IPlayerRegistry playerRegistry = null)
         {
-            if (_eventBus != null)
-            {
-                _eventBus.Unsubscribe<RobotFusedEvent>(OnLocalRobotFused);
-                _eventBus.Unsubscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
-                _eventBus.Unsubscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
-                _eventBus.Unsubscribe<PlayerDiedEvent>(OnLocalPlayerDied);
-                _eventBus.Unsubscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
-            }
+            UnsubscribeEvents();
 
             _eventBus = eventBus;
             _playerRegistry = playerRegistry;
 
-            if (isActiveAndEnabled && _eventBus != null)
+            if (isActiveAndEnabled)
             {
-                _eventBus.Subscribe<RobotFusedEvent>(OnLocalRobotFused);
-                _eventBus.Subscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
-                _eventBus.Subscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
-                _eventBus.Subscribe<PlayerDiedEvent>(OnLocalPlayerDied);
-                _eventBus.Subscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
+                SubscribeEvents();
             }
         }
 
@@ -50,21 +42,18 @@ namespace Game.Network.Events
                 try
                 {
                     _eventBus = GameLifetimeScope.Instance.Container.Resolve<IGameEventBus>();
-                    if (_eventBus != null)
-                    {
-                        _eventBus.Subscribe<RobotFusedEvent>(OnLocalRobotFused);
-                        _eventBus.Subscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
-                        _eventBus.Subscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
-                        _eventBus.Subscribe<PlayerDiedEvent>(OnLocalPlayerDied);
-                        _eventBus.Subscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
-                    }
                 }
                 catch { }
+            }
+
+            if (isActiveAndEnabled)
+            {
+                SubscribeEvents();
             }
         }
 
         [ServerRpc(requireOwnership: false)]
-        public void RequestSwapRolesServerRpc()
+        public void RequestSwapRolesServerRpc(RPCInfo info = default)
         {
             if (!isServer) return;
 
@@ -77,31 +66,55 @@ namespace Game.Network.Events
                 catch { }
             }
 
-            _playerRegistry?.SwapRoles();
+            if (_playerRegistry == null) return;
+
+            if (!info.sender.isServer)
+            {
+                int senderId = (int)info.sender.id.value;
+                PlayerRole senderRole = _playerRegistry.GetRoleForPlayer(senderId);
+                if (senderRole != PlayerRole.Legs && senderRole != PlayerRole.Torso)
+                {
+                    return;
+                }
+            }
+
+            _playerRegistry.SwapRoles();
         }
 
         private void OnEnable()
         {
-            if (_eventBus != null)
-            {
-                _eventBus.Subscribe<RobotFusedEvent>(OnLocalRobotFused);
-                _eventBus.Subscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
-                _eventBus.Subscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
-                _eventBus.Subscribe<PlayerDiedEvent>(OnLocalPlayerDied);
-                _eventBus.Subscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
-            }
+            SubscribeEvents();
         }
 
         private void OnDisable()
         {
-            if (_eventBus != null)
+            UnsubscribeEvents();
+        }
+
+        private void SubscribeEvents()
+        {
+            if (_isSubscribed || _eventBus == null) return;
+            _isSubscribed = true;
+            _eventBus.Subscribe<RobotFusedEvent>(OnLocalRobotFused);
+            _eventBus.Subscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
+            _eventBus.Subscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
+            _eventBus.Subscribe<PlayerDiedEvent>(OnLocalPlayerDied);
+            _eventBus.Subscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
+        }
+
+        private void UnsubscribeEvents()
+        {
+            if (!_isSubscribed || _eventBus == null)
             {
-                _eventBus.Unsubscribe<RobotFusedEvent>(OnLocalRobotFused);
-                _eventBus.Unsubscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
-                _eventBus.Unsubscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
-                _eventBus.Unsubscribe<PlayerDiedEvent>(OnLocalPlayerDied);
-                _eventBus.Unsubscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
+                _isSubscribed = false;
+                return;
             }
+            _isSubscribed = false;
+            _eventBus.Unsubscribe<RobotFusedEvent>(OnLocalRobotFused);
+            _eventBus.Unsubscribe<RobotSeparatedEvent>(OnLocalRobotSeparated);
+            _eventBus.Unsubscribe<RoomCompletedEvent>(OnLocalRoomCompleted);
+            _eventBus.Unsubscribe<PlayerDiedEvent>(OnLocalPlayerDied);
+            _eventBus.Unsubscribe<PlayerRespawnedEvent>(OnLocalPlayerRespawned);
         }
 
         #region Event Handlers (Local to Network)

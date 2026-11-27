@@ -11,6 +11,7 @@ namespace Game.Gameplay.Rooms.Conditions
         [Group("Condición de Socket")]
         [SerializeField] private PuzzleSocket _socket;
 
+        public PuzzleSocket Socket => _socket;
         public override event Action<bool> OnConditionChanged;
 
         public override bool IsSatisfied => _socket != null && _socket.IsActivated;

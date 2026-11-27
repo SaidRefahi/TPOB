@@ -28,6 +28,7 @@ namespace Game.Gameplay.Player.Robot
             {
                 Color c = _silhouetteColor;
                 c.a = _currentAlpha;
+                _lastAppliedAlpha = _currentAlpha;
                 _instancedMaterial.SetColor(BaseColorId, c);
             }
         }
@@ -35,6 +36,24 @@ namespace Game.Gameplay.Player.Robot
         private void Awake()
         {
             SetupSilhouette();
+        }
+
+        private void OnDisable()
+        {
+            _isOccluded = false;
+            _currentAlpha = 0f;
+            _lastShouldRender = false;
+            _lastAppliedAlpha = -1f;
+            _nextOcclusionCheckTime = 0f;
+
+            for (int i = 0; i < _overlayRenderers.Count; i++)
+            {
+                var r = _overlayRenderers[i];
+                if (r != null)
+                {
+                    r.enabled = false;
+                }
+            }
         }
 
         private void SetupSilhouette()
@@ -104,6 +123,10 @@ namespace Game.Gameplay.Player.Robot
             }
         }
 
+        private float _nextOcclusionCheckTime;
+        private bool _lastShouldRender = true;
+        private float _lastAppliedAlpha = -1f;
+
         private void LateUpdate()
         {
             if (_cachedCamera == null || !_cachedCamera.isActiveAndEnabled)
@@ -115,46 +138,58 @@ namespace Game.Gameplay.Player.Robot
                 }
             }
 
-            Vector3 start = _cachedCamera.transform.position;
-            Vector3 target = transform.position + transform.up * _heightOffset;
-            Vector3 dir = target - start;
-            float dist = dir.magnitude;
-
-            bool occluded = false;
-            if (dist > 0.05f)
+            float now = Time.unscaledTime;
+            if (now >= _nextOcclusionCheckTime)
             {
-                int hitCount = Physics.RaycastNonAlloc(start, dir / dist, _hitBuffer, dist - 0.2f);
-                for (int i = 0; i < hitCount; i++)
+                _nextOcclusionCheckTime = now + 0.033f;
+
+                Vector3 start = _cachedCamera.transform.position;
+                Vector3 target = transform.position + transform.up * _heightOffset;
+                Vector3 dir = target - start;
+                float dist = dir.magnitude;
+
+                bool occluded = false;
+                if (dist > 0.05f)
                 {
-                    var hitCollider = _hitBuffer[i].collider;
-                    if (hitCollider != null && !hitCollider.isTrigger)
+                    int hitCount = Physics.RaycastNonAlloc(start, dir / dist, _hitBuffer, dist - 0.2f);
+                    for (int i = 0; i < hitCount; i++)
                     {
-                        Transform hitTransform = hitCollider.transform;
-                        if (hitTransform != transform && !hitTransform.IsChildOf(transform))
+                        var hitCollider = _hitBuffer[i].collider;
+                        if (hitCollider != null && !hitCollider.isTrigger)
                         {
-                            occluded = true;
-                            break;
+                            Transform hitTransform = hitCollider.transform;
+                            if (hitTransform != transform && !hitTransform.IsChildOf(transform))
+                            {
+                                occluded = true;
+                                break;
+                            }
                         }
                     }
                 }
+
+                _isOccluded = occluded;
             }
 
-            _isOccluded = occluded;
             float targetAlpha = _isOccluded ? _silhouetteColor.a : 0f;
             _currentAlpha = Mathf.MoveTowards(_currentAlpha, targetAlpha, _fadeSpeed * Time.deltaTime);
 
             bool shouldRender = _currentAlpha > 0.005f;
-            for (int i = 0; i < _overlayRenderers.Count; i++)
+            if (shouldRender != _lastShouldRender)
             {
-                var r = _overlayRenderers[i];
-                if (r != null && r.enabled != shouldRender)
+                _lastShouldRender = shouldRender;
+                for (int i = 0; i < _overlayRenderers.Count; i++)
                 {
-                    r.enabled = shouldRender;
+                    var r = _overlayRenderers[i];
+                    if (r != null && r.enabled != shouldRender)
+                    {
+                        r.enabled = shouldRender;
+                    }
                 }
             }
 
-            if (shouldRender && _instancedMaterial != null)
+            if (shouldRender && _instancedMaterial != null && Mathf.Abs(_currentAlpha - _lastAppliedAlpha) > 0.001f)
             {
+                _lastAppliedAlpha = _currentAlpha;
                 Color c = _silhouetteColor;
                 c.a = _currentAlpha;
                 _instancedMaterial.SetColor(BaseColorId, c);

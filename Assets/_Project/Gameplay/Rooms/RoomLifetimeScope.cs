@@ -204,6 +204,7 @@ namespace Game.Gameplay.Rooms
 
         private sealed class NullNetworkEventRelay : INetworkEventRelay
         {
+            public bool IsRelayingFromNetwork => false;
             public void BroadcastPlayerDied(PlayerDiedEvent evt) { }
             public void BroadcastPlayerRespawned(PlayerRespawnedEvent evt) { }
             public void BroadcastRoomCompleted(RoomCompletedEvent evt) { }

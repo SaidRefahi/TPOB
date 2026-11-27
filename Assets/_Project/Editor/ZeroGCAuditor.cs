@@ -10,7 +10,9 @@ namespace Game.Editor
     public static class ZeroGCAuditor
     {
         private static readonly string[] HotPathMethodNames = {
-            "Update", "FixedUpdate", "LateUpdate", "OnTick", "OnFixedTick"
+            "Update", "FixedUpdate", "LateUpdate", "OnTick", "OnFixedTick",
+            "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit",
+            "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit"
         };
 
         // Allowed value types where 'new' does not allocate on the heap
@@ -156,7 +158,13 @@ namespace Game.Editor
                 issues.Add($"[{filePath}:{lineNumber}] ({method}) Posible uso de LINQ en hot path (genera recolección de basura).");
             }
 
-            // 4. Check for 'new ' reference type allocations
+            // 4. Check for 'collision.contacts' allocation in physics callbacks
+            if (line.Contains(".contacts") && !line.Contains("contactCount"))
+            {
+                issues.Add($"[{filePath}:{lineNumber}] ({method}) Uso de '.contacts' asigna un array en el heap. Usar 'contactCount' y 'GetContact(i)'.");
+            }
+
+            // 5. Check for 'new ' reference type allocations
             var match = Regex.Match(line, @"\bnew\s+([A-Za-z0-9_<>]+)\s*(\(|\[)");
             if (match.Success)
             {

@@ -107,8 +107,9 @@ namespace Game.Gameplay.Player.Juice
             _lastImpactTime = Time.time;
             float intensity = Mathf.Clamp01((speed - _minVelocity) / (_maxVelocity - _minVelocity));
 
-            Vector3 contactPoint = collision.contacts.Length > 0 ? collision.contacts[0].point : transform.position;
-            Vector3 normal = collision.contacts.Length > 0 ? collision.contacts[0].normal : -collision.relativeVelocity.normalized;
+            int contactCount = collision.contactCount;
+            Vector3 contactPoint = contactCount > 0 ? collision.GetContact(0).point : transform.position;
+            Vector3 normal = contactCount > 0 ? collision.GetContact(0).normal : -collision.relativeVelocity.normalized;
 
             // 1. Cinemachine Impulse Shake
             if (_impulseSource != null)

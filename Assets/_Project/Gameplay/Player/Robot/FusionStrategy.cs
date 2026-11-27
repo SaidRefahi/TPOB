@@ -13,12 +13,14 @@ namespace Game.Gameplay.Player.Robot
                 return;
             }
 
-            var torsoColliders = context.Torso.GetComponentsInChildren<Collider>();
-            var legsColliders = context.Legs.GetComponentsInChildren<Collider>();
+            var torsoColliders = context.TorsoColliders;
+            var legsColliders = context.LegsColliders;
             for (int i = 0; i < torsoColliders.Length; i++)
             {
+                if (torsoColliders[i] == null) continue;
                 for (int j = 0; j < legsColliders.Length; j++)
                 {
+                    if (legsColliders[j] == null) continue;
                     Physics.IgnoreCollision(torsoColliders[i], legsColliders[j], true);
                 }
             }

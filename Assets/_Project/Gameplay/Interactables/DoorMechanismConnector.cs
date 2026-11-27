@@ -17,11 +17,27 @@ namespace Game.Gameplay.Interactables
         [Group("Configuración del Conector")]
         [SerializeField] private bool _invertSignal;
 
+        public ConditionBase TriggerCondition => _triggerCondition;
+        public SlidingDoor TargetDoor => _targetDoor;
+        public bool InvertSignal => _invertSignal;
+
         public void Configure(ConditionBase condition, SlidingDoor door, bool invert = false)
         {
+            if (isActiveAndEnabled && _triggerCondition != null)
+            {
+                _triggerCondition.OnConditionChanged -= HandleConditionChanged;
+            }
+
             _triggerCondition = condition;
             _targetDoor = door;
             _invertSignal = invert;
+
+            if (isActiveAndEnabled && _triggerCondition != null)
+            {
+                _triggerCondition.OnConditionChanged -= HandleConditionChanged;
+                _triggerCondition.OnConditionChanged += HandleConditionChanged;
+            }
+
             EvaluateState();
         }
 

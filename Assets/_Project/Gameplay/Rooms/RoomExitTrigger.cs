@@ -1,13 +1,10 @@
 using System;
-using System.Threading;
+using System.Collections.Generic;
 using Cysharp.Threading.Tasks;
-using Game.Core.Enums;
 using Game.Core.Interfaces;
-using Game.Gameplay.Interactables;
 using Game.Gameplay.Player.Legs;
 using Game.Gameplay.Player.Robot;
 using Game.Gameplay.Player.Torso;
-using Game.Network.Scopes;
 using PurrNet;
 using TriInspector;
 using UnityEngine;
@@ -15,6 +12,13 @@ using VContainer;
 
 namespace Game.Gameplay.Rooms
 {
+    public enum ExitTransitionAction
+    {
+        AdvanceToNextRoom = 0,
+        LoadVictoryScene = 1,
+        LoadSpecificRoom = 2
+    }
+
     [DisallowMultipleComponent]
     [RequireComponent(typeof(BoxCollider))]
     [DeclareBoxGroup("Configuración de Salida")]
@@ -23,19 +27,14 @@ namespace Game.Gameplay.Rooms
     public sealed class RoomExitTrigger : NetworkBehaviour
     {
         [Group("Configuración de Salida")]
-        [SerializeField] private RoomController _roomController;
+        [SerializeField] private ExitTransitionAction _transitionAction = ExitTransitionAction.AdvanceToNextRoom;
 
         [Group("Configuración de Salida")]
-        [SerializeField] private SlidingDoor _exitDoor;
-
-        [Group("Configuración de Salida")]
-        [SerializeField] private bool _requireDoorOpened = true;
+        [ShowIf(nameof(IsSpecificRoomAction))]
+        [SerializeField] private int _targetRoomIndex;
 
         [Group("Feedback Visual")]
         [SerializeField] private Renderer _gatewayIndicator;
-
-        [Group("Feedback Visual")]
-        [SerializeField] private Color _lockedColor = new Color(0.8f, 0.2f, 0.2f);
 
         [Group("Feedback Visual")]
         [SerializeField] private Color _readyColor = new Color(0.1f, 0.7f, 1f);
@@ -57,14 +56,25 @@ namespace Game.Gameplay.Rooms
 
         private ILevelManager _levelManager;
         private IRobotCoordinator _robotCoordinator;
-        private IPlayerRegistry _playerRegistry;
         private BoxCollider _triggerCollider;
         private MaterialPropertyBlock _propBlock;
-        private CancellationTokenSource _cts;
+        private readonly HashSet<Collider> _legsColliders = new(8);
+        private readonly HashSet<Collider> _torsoColliders = new(8);
+        private readonly List<Collider> _pruneBuffer = new(8);
 
         private static readonly int BaseColorPropId = Shader.PropertyToID("_BaseColor");
         private static readonly int ColorPropId = Shader.PropertyToID("_Color");
         private static readonly int EmissionColorPropId = Shader.PropertyToID("_EmissionColor");
+
+        private bool IsSpecificRoomAction => _transitionAction == ExitTransitionAction.LoadSpecificRoom;
+
+        public ExitTransitionAction TransitionAction => _transitionAction;
+        public int TargetRoomIndex => _targetRoomIndex;
+        public bool IsTransitioning => _isTransitioning;
+        public bool HasLegs => _hasLegs;
+        public bool HasTorso => _hasTorso;
+
+        public event Action OnExitTriggered;
 
         [Inject]
         public void Construct(ILevelManager levelManager = null, IRobotCoordinator robotCoordinator = null)
@@ -78,41 +88,21 @@ namespace Game.Gameplay.Rooms
             _triggerCollider = GetComponent<BoxCollider>();
             _triggerCollider.isTrigger = true;
             _propBlock = new MaterialPropertyBlock();
-            _cts = new CancellationTokenSource();
 
-            if (_roomController == null)
-            {
-                _roomController = GetComponentInParent<RoomController>();
-            }
-
-            if (_exitDoor == null)
-            {
-                _exitDoor = GetComponentInParent<SlidingDoor>();
-            }
-
-            UpdateVisualState(_lockedColor);
+            UpdateVisualState(_readyColor);
         }
 
-        protected override void OnDestroy()
+        private void OnDisable()
         {
-            _cts?.Cancel();
-            _cts?.Dispose();
-            _cts = null;
-            base.OnDestroy();
+            _legsColliders.Clear();
+            _torsoColliders.Clear();
+            _pruneBuffer.Clear();
+            _hasLegs = false;
+            _hasTorso = false;
         }
 
         private void Start()
         {
-            if (_roomController == null)
-            {
-                _roomController = FindFirstObjectByType<RoomController>();
-            }
-
-            if (_exitDoor == null)
-            {
-                _exitDoor = FindFirstObjectByType<SlidingDoor>();
-            }
-
             if (_levelManager == null)
             {
                 _levelManager = FindFirstObjectByType<Game.Network.Services.LevelManager>();
@@ -122,6 +112,26 @@ namespace Game.Gameplay.Rooms
             {
                 _robotCoordinator = FindFirstObjectByType<RobotCoordinator>();
             }
+        }
+
+        private void PruneDeadColliders(HashSet<Collider> set)
+        {
+            if (set.Count == 0) return;
+
+            _pruneBuffer.Clear();
+            foreach (var col in set)
+            {
+                if (col == null || !col.enabled || !col.gameObject.activeInHierarchy)
+                {
+                    _pruneBuffer.Add(col);
+                }
+            }
+
+            for (int i = 0; i < _pruneBuffer.Count; i++)
+            {
+                set.Remove(_pruneBuffer[i]);
+            }
+            _pruneBuffer.Clear();
         }
 
         private void OnTriggerEnter(Collider other)
@@ -134,97 +144,78 @@ namespace Game.Gameplay.Rooms
             EvaluatePlayer(other, false);
         }
 
-        private void ResolvePlayerRegistry()
-        {
-            if (_playerRegistry != null) return;
-
-            var container = GameLifetimeScope.Instance != null ? GameLifetimeScope.Instance.Container : null;
-            if (container != null)
-            {
-                try
-                {
-                    _playerRegistry = container.Resolve<IPlayerRegistry>();
-                }
-                catch { }
-            }
-        }
-
         private void EvaluatePlayer(Collider col, bool entered)
         {
-            if (_isTransitioning) return;
+            if (_isTransitioning || col == null) return;
 
-            if (_robotCoordinator == null)
+            var rb = col.attachedRigidbody;
+            bool isLegs = false;
+            bool isTorso = false;
+
+            if (rb != null)
             {
-                _robotCoordinator = FindFirstObjectByType<RobotCoordinator>();
+                isLegs = rb.TryGetComponent<LegsController>(out _);
+                isTorso = rb.TryGetComponent<TorsoController>(out _);
+            }
+            else
+            {
+                isLegs = col.TryGetComponent<LegsController>(out _);
+                isTorso = col.TryGetComponent<TorsoController>(out _);
             }
 
-            bool isFused = _robotCoordinator != null && _robotCoordinator.IsFused;
-
-            bool isLegs = col.GetComponent<LegsController>() != null || col.GetComponentInParent<LegsController>() != null;
-            bool isTorso = col.GetComponent<TorsoController>() != null || col.GetComponentInParent<TorsoController>() != null;
+            if (!isLegs && !isTorso)
+            {
+                isLegs = col.GetComponentInParent<LegsController>() != null;
+                isTorso = col.GetComponentInParent<TorsoController>() != null;
+            }
 
             if (isLegs)
             {
-                _hasLegs = entered;
-                if (isFused) _hasTorso = entered;
+                if (entered) _legsColliders.Add(col);
+                else _legsColliders.Remove(col);
             }
 
             if (isTorso)
             {
-                _hasTorso = entered;
-                if (isFused) _hasLegs = entered;
+                if (entered) _torsoColliders.Add(col);
+                else _torsoColliders.Remove(col);
             }
 
             CheckAdvanceCondition();
+        }
+
+        public void EvaluatePresenceState(bool hasLegs, bool hasTorso)
+        {
+            if (_isTransitioning) return;
+
+            _hasLegs = hasLegs;
+            _hasTorso = hasTorso;
+
+            if (AreBothPlayersPresent())
+            {
+                TriggerAdvance();
+            }
         }
 
         private void CheckAdvanceCondition()
         {
             if (_isTransitioning) return;
 
-            if (_roomController == null)
-            {
-                _roomController = FindFirstObjectByType<RoomController>();
-            }
+            PruneDeadColliders(_legsColliders);
+            PruneDeadColliders(_torsoColliders);
+            _hasLegs = _legsColliders.Count > 0;
+            _hasTorso = _torsoColliders.Count > 0;
 
-            if (_exitDoor == null)
-            {
-                _exitDoor = FindFirstObjectByType<SlidingDoor>();
-            }
-
-            if (_levelManager == null)
-            {
-                _levelManager = FindFirstObjectByType<Game.Network.Services.LevelManager>();
-            }
-
-            if (_robotCoordinator == null)
-            {
-                _robotCoordinator = FindFirstObjectByType<RobotCoordinator>();
-            }
-
-            bool isRoomCompleted = _roomController == null || _roomController.CurrentState == RoomState.Completed;
-            bool isDoorOpen = !_requireDoorOpened || (_exitDoor != null && _exitDoor.IsOpened);
-
-            if (!isRoomCompleted && !isDoorOpen)
-            {
-                UpdateVisualState(_lockedColor);
-                return;
-            }
-
-            UpdateVisualState(_readyColor);
-
-            ResolvePlayerRegistry();
-            bool isSinglePlayer = _playerRegistry == null || _playerRegistry.ConnectedPlayers.Count <= 1;
-
-            bool isFused = _robotCoordinator != null && _robotCoordinator.IsFused;
-            bool bothPresent = isFused 
-                ? (_hasLegs || _hasTorso) 
-                : (isSinglePlayer ? (_hasLegs || _hasTorso) : (_hasLegs && _hasTorso));
-
-            if (bothPresent)
+            if (AreBothPlayersPresent())
             {
                 TriggerAdvance();
             }
+        }
+
+        private bool AreBothPlayersPresent()
+        {
+            bool isFused = _robotCoordinator != null && _robotCoordinator.IsFused;
+            return isFused ? (_hasLegs || _hasTorso) : (_hasLegs && _hasTorso);
         }
 
         private void TriggerAdvance()
@@ -234,20 +225,26 @@ namespace Game.Gameplay.Rooms
 
             _isTransitioning = true;
             UpdateVisualState(_activeTransitionColor);
-            Debug.Log("<color=green>[RoomExitTrigger] ¡Condición de salida cumplida! Avanzando a la siguiente sala...</color>");
+            OnExitTriggered?.Invoke();
 
             if (_levelManager == null)
             {
                 _levelManager = FindFirstObjectByType<Game.Network.Services.LevelManager>();
             }
 
-            if (_levelManager != null)
+            if (_levelManager == null) return;
+
+            switch (_transitionAction)
             {
-                _levelManager.AdvanceToNextRoomAsync().Forget();
-            }
-            else
-            {
-                Debug.LogWarning("[RoomExitTrigger] No se encontró ILevelManager para avanzar.");
+                case ExitTransitionAction.LoadVictoryScene:
+                    _levelManager.LoadVictorySceneAsync().Forget();
+                    break;
+                case ExitTransitionAction.LoadSpecificRoom:
+                    _levelManager.LoadRoomAsync(_targetRoomIndex).Forget();
+                    break;
+                default:
+                    _levelManager.AdvanceToNextRoomAsync().Forget();
+                    break;
             }
         }
 
@@ -255,6 +252,7 @@ namespace Game.Gameplay.Rooms
         {
             if (_gatewayIndicator == null) return;
 
+            if (_propBlock == null) _propBlock = new MaterialPropertyBlock();
             _gatewayIndicator.GetPropertyBlock(_propBlock);
             _propBlock.SetColor(BaseColorPropId, color);
             _propBlock.SetColor(ColorPropId, color);
@@ -262,11 +260,11 @@ namespace Game.Gameplay.Rooms
             _gatewayIndicator.SetPropertyBlock(_propBlock);
         }
 
-        public void Configure(RoomController roomController, SlidingDoor exitDoor, Renderer indicator = null)
+        public void Configure(Renderer indicator, ExitTransitionAction action = ExitTransitionAction.AdvanceToNextRoom, int targetRoomIndex = 0)
         {
-            _roomController = roomController;
-            _exitDoor = exitDoor;
             if (indicator != null) _gatewayIndicator = indicator;
+            _transitionAction = action;
+            _targetRoomIndex = targetRoomIndex;
         }
 
         [Button("Forzar Avance de Sala")]

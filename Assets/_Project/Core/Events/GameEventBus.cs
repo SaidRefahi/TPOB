@@ -14,7 +14,8 @@ namespace Game.Core.Events
             var eventType = typeof(T);
             if (_subscribers.TryGetValue(eventType, out var existingDelegate))
             {
-                _subscribers[eventType] = Delegate.Combine(existingDelegate, handler);
+                var deduplicated = Delegate.Remove(existingDelegate, handler);
+                _subscribers[eventType] = Delegate.Combine(deduplicated, handler);
             }
             else
             {
@@ -48,6 +49,11 @@ namespace Game.Core.Events
             {
                 (existingDelegate as Action<T>)?.Invoke(eventData);
             }
+        }
+
+        public void Clear()
+        {
+            _subscribers.Clear();
         }
     }
 }

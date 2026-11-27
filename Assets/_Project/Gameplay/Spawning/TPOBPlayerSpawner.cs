@@ -271,12 +271,6 @@ namespace Game.Gameplay.Spawning
             }
         }
 
-        [ServerRpc(requireOwnership: false)]
-        public void RequestSwapRolesServerRpc()
-        {
-            SwapRolesOnServer();
-        }
-
         public void SwapRolesOnServer()
         {
             if (!isServer) return;
@@ -411,7 +405,6 @@ namespace Game.Gameplay.Spawning
         private void HandleRoleAssigned(PlayerSlot slot)
         {
             if (!isServer) return;
-            if (_spawnedPlayers.Contains(slot.PlayerId)) return;
 
             var nm = networkManager != null ? networkManager : NetworkManager.main;
             if (nm != null && nm.TryGetModule<ScenePlayersModule>(true, out var scenePlayersModule))
@@ -422,7 +415,14 @@ namespace Game.Gameplay.Spawning
                     {
                         if ((int)player.id.value == slot.PlayerId)
                         {
-                            HandlePlayerLoadedScene(player, _cachedSceneId, true);
+                            if (_spawnedPlayers.Contains(slot.PlayerId))
+                            {
+                                SpawnPlayerForPlayer(player, slot.Role);
+                            }
+                            else
+                            {
+                                HandlePlayerLoadedScene(player, _cachedSceneId, true);
+                            }
                             return;
                         }
                     }
@@ -434,6 +434,26 @@ namespace Game.Gameplay.Spawning
         {
             var nm = networkManager != null ? networkManager : NetworkManager.main;
             bool canNetworkSpawn = nm != null && nm.isServer;
+
+            // Revoke residual ownership if reassigned to Observer/None
+            if (role == PlayerRole.Observer || role == PlayerRole.None)
+            {
+                if (canNetworkSpawn)
+                {
+                    var existingLegs = Object.FindFirstObjectByType<LegsController>();
+                    if (existingLegs != null && existingLegs.TryGetComponent<NetworkIdentity>(out var legsId) && legsId.owner.HasValue && legsId.owner.Value == player)
+                    {
+                        legsId.RemoveOwnership();
+                    }
+
+                    var existingTorso = Object.FindFirstObjectByType<TorsoController>();
+                    if (existingTorso != null && existingTorso.TryGetComponent<NetworkIdentity>(out var torsoId) && torsoId.owner.HasValue && torsoId.owner.Value == player)
+                    {
+                        torsoId.RemoveOwnership();
+                    }
+                }
+                return null;
+            }
 
             // Strict single-instance guard: strictly one Legs and one Torso per room
             if (role == PlayerRole.Legs)

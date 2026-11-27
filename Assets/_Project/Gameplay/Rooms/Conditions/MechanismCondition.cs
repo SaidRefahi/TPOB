@@ -16,6 +16,8 @@ namespace Game.Gameplay.Rooms.Conditions
 
         private IInteractableMechanism _mechanism;
 
+        public MonoBehaviour MechanismTarget => _mechanismTarget;
+        public bool RequiredState => _requiredState;
         public override event Action<bool> OnConditionChanged;
 
         public override bool IsSatisfied => _mechanism != null && _mechanism.IsActivated == _requiredState;
@@ -65,9 +67,20 @@ namespace Game.Gameplay.Rooms.Conditions
 
         public void Configure(MonoBehaviour mechanismTarget, bool requiredState = true)
         {
+            if (isActiveAndEnabled && _mechanism != null)
+            {
+                _mechanism.OnStateChanged -= HandleMechanismStateChanged;
+            }
+
             _mechanismTarget = mechanismTarget;
             _requiredState = requiredState;
             ResolveMechanism();
+
+            if (isActiveAndEnabled && _mechanism != null)
+            {
+                _mechanism.OnStateChanged -= HandleMechanismStateChanged;
+                _mechanism.OnStateChanged += HandleMechanismStateChanged;
+            }
         }
     }
 }

@@ -66,6 +66,12 @@ namespace Game.Gameplay.Interactables
             }
         }
 
+        private void OnDisable()
+        {
+            _doorTween?.Kill();
+            _doorRightTween?.Kill();
+        }
+
         protected override void OnDestroy()
         {
             _doorTween?.Kill();

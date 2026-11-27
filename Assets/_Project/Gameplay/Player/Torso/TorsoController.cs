@@ -26,7 +26,7 @@ namespace Game.Gameplay.Player.Torso
     [DeclareBoxGroup("Imán")]
     [DeclareBoxGroup("Mecanismos")]
     [DeclareBoxGroup("Fusión")]
-    public sealed class TorsoController : NetworkBehaviour, IGrabber, IThrower, IMagnetOperator, IMoveable, IClimber, IInteractOperator, IFusionOperator, IKickable, IPushable
+    public sealed class TorsoController : NetworkBehaviour, IGrabber, IThrower, IMagnetOperator, IMoveable, IClimber, IInteractOperator, IFusionOperator, IKickable, IPushable, ITick
     {
         [Group("Componentes")]
         [SerializeField] private Rigidbody _rigidbody;
@@ -62,6 +62,12 @@ namespace Game.Gameplay.Player.Torso
         [SerializeField] private float _grabRadius = 1.4f;
 
         [Group("Manipulación y Agarre")]
+        [SerializeField] private float _fusedGrabRadius = 1.5f;
+
+        [Group("Manipulación y Agarre")]
+        [SerializeField] private float _fusedGrabDownwardReach = 2.2f;
+
+        [Group("Manipulación y Agarre")]
         [SerializeField] private LayerMask _grabLayer = ~0;
 
         [Group("Lanzamiento")]
@@ -88,7 +94,7 @@ namespace Game.Gameplay.Player.Torso
         [Group("Mecanismos")]
         [SerializeField] private LayerMask _mechanismLayer = ~0;
 
-        private readonly Collider[] _grabColliders = new Collider[8];
+        private readonly Collider[] _grabColliders = new Collider[16];
         private readonly Collider[] _magnetColliders = new Collider[32];
         private readonly RaycastHit[] _magnetRaycastHits = new RaycastHit[24];
         private readonly Collider[] _mechanismColliders = new Collider[16];
@@ -108,12 +114,20 @@ namespace Game.Gameplay.Player.Torso
         private TumbleController _tumbleController;
         private TorsoProceduralArms _proceduralArms;
         private Collider _selfCollider;
+        private const int IdleStopRedundancyTicks = 3;
+
         private IGameEventBus _eventBus;
         private PlayerDeathHandler _deathHandler;
-        private float _lastInputSendTime;
-        private Vector2 _lastSentMoveDirection;
-        private Vector2 _lastSentAimDirection;
-        private bool _lastSentMagnetHeld;
+        private Vector2 _sampledMoveInput;
+        private Vector2 _sampledAimInput;
+        private bool _sampledMagnetHeld;
+        private bool _queuedGrabForTick;
+        private bool _queuedThrowForTick;
+        private bool _queuedInteractForTick;
+        private int _idleRedundancyRemaining;
+        private byte _outboundInputSeq;
+        private byte _lastProcessedInputSeq;
+        private bool _hasProcessedInputSeq;
 
         [Group("Fusión")]
         [SerializeField] private SyncVar<Quaternion> _syncedFusedRotation = new(Quaternion.identity);
@@ -147,12 +161,31 @@ namespace Game.Gameplay.Player.Torso
         {
             base.OnSpawned();
 
-            if (_rigidbody != null)
+            if (!isServer)
             {
-                _rigidbody.isKinematic = !isServer;
+                Game.Network.Injection.NetworkPrefabInjector.TryInjectFromActiveScope(gameObject);
             }
 
+            ConfigureRigidbodyAuthority();
+
             _syncedFusedRotation.onChanged += HandleSyncedFusedRotationChanged;
+        }
+
+        private void ConfigureRigidbodyAuthority()
+        {
+            if (_rigidbody == null)
+            {
+                return;
+            }
+
+            bool isDynamicServer = !_isFused && (!isSpawned || isServer);
+            _rigidbody.isKinematic = !isDynamicServer;
+            _rigidbody.interpolation = isDynamicServer
+                ? RigidbodyInterpolation.Interpolate
+                : RigidbodyInterpolation.None;
+            _rigidbody.collisionDetectionMode = isDynamicServer
+                ? CollisionDetectionMode.ContinuousDynamic
+                : CollisionDetectionMode.ContinuousSpeculative;
         }
 
         protected override void OnDespawned()
@@ -244,9 +277,9 @@ namespace Game.Gameplay.Player.Torso
 
         private void Start()
         {
-            if (!isSpawned && _rigidbody != null)
+            if (!isSpawned)
             {
-                _rigidbody.isKinematic = false;
+                ConfigureRigidbodyAuthority();
             }
 
             if (_coordinator == null)
@@ -268,6 +301,7 @@ namespace Game.Gameplay.Player.Torso
             }
 
             _syncedFusedRotation.onChanged -= HandleSyncedFusedRotationChanged;
+            ClearColliderCaches();
 
             if (_coordinator != null)
             {
@@ -295,6 +329,25 @@ namespace Game.Gameplay.Player.Torso
             if (_deathHandler != null)
             {
                 _deathHandler.OnRespawned -= HandleRespawned;
+            }
+
+            ClearColliderCaches();
+        }
+
+        protected override void OnOwnerChanged(PlayerID? oldOwner, PlayerID? newOwner, bool asServer)
+        {
+            base.OnOwnerChanged(oldOwner, newOwner, asServer);
+
+            _pendingInput = default;
+            _hasProcessedInputSeq = false;
+            _idleRedundancyRemaining = 0;
+            ResetQueuedNetworkInput();
+
+            if (_isMagnetActive)
+            {
+                _isMagnetActive = false;
+                _currentMagneticTarget = null;
+                OnMagnetStateChanged?.Invoke(false);
             }
         }
 
@@ -325,6 +378,7 @@ namespace Game.Gameplay.Player.Torso
         {
             if (_deathHandler != null && !_deathHandler.IsAlive)
             {
+                ResetQueuedNetworkInput();
                 return;
             }
 
@@ -351,13 +405,17 @@ namespace Game.Gameplay.Player.Torso
                 }
             }
 
+            bool grabTriggered = _inputReader.ConsumeGrabTrigger();
+            bool throwTriggered = _inputReader.ConsumeThrowTrigger();
+            bool interactTriggered = _inputReader.ConsumeInteractTrigger();
+
             TorsoInputData inputData = new TorsoInputData(
                 _inputReader.MoveInput,
                 _inputReader.LookInput,
-                _inputReader.ConsumeGrabTrigger(),
-                _inputReader.ConsumeThrowTrigger(),
+                grabTriggered,
+                throwTriggered,
                 _inputReader.IsMagnetHeld,
-                _inputReader.ConsumeInteractTrigger()
+                interactTriggered
             );
 
             if (_isFused)
@@ -380,7 +438,7 @@ namespace Game.Gameplay.Player.Torso
 
             if (!isSpawned || isServer)
             {
-                ProcessTorsoInput(inputData);
+                ProcessTorsoInput(inputData, bypassSequence: true);
             }
             else
             {
@@ -394,26 +452,22 @@ namespace Game.Gameplay.Player.Torso
                     OnMagnetStateChanged?.Invoke(_isMagnetActive);
                 }
 
-                bool actionsTriggered = inputData.GrabTriggered || inputData.ThrowTriggered || inputData.InteractTriggered;
-                if (actionsTriggered)
+                _sampledMoveInput = inputData.MoveDirection;
+                _sampledAimInput = inputData.AimDirection;
+                _sampledMagnetHeld = inputData.MagnetHeld;
+
+                if (inputData.HasDiscreteActions)
                 {
-                    SendTorsoActionServerRpc(inputData.GrabTriggered, inputData.ThrowTriggered, inputData.InteractTriggered);
-                }
-
-                float now = Time.time;
-                bool moveChanged = (inputData.MoveDirection - _lastSentMoveDirection).sqrMagnitude > 0.001f;
-                bool aimChanged = (inputData.AimDirection - _lastSentAimDirection).sqrMagnitude > 0.001f;
-                bool magnetChanged = inputData.MagnetHeld != _lastSentMagnetHeld;
-                bool tickElapsed = (now - _lastInputSendTime) >= 0.02f;
-
-                if (actionsTriggered || moveChanged || aimChanged || magnetChanged || tickElapsed)
-                {
-                    _lastInputSendTime = now;
-                    _lastSentMoveDirection = inputData.MoveDirection;
-                    _lastSentAimDirection = inputData.AimDirection;
-                    _lastSentMagnetHeld = inputData.MagnetHeld;
-
-                    SendTorsoInputServerRpc(inputData);
+                    bool hasActiveContinuous =
+                        inputData.MoveDirection.sqrMagnitude > 0.0001f ||
+                        inputData.AimDirection.sqrMagnitude >= 0.04f ||
+                        inputData.MagnetHeld;
+                    _idleRedundancyRemaining = hasActiveContinuous ? IdleStopRedundancyTicks : 0;
+                    inputData.Sequence = unchecked(++_outboundInputSeq);
+                    SendTorsoReliableInputServerRpc(inputData);
+                    _queuedGrabForTick = false;
+                    _queuedThrowForTick = false;
+                    _queuedInteractForTick = false;
                 }
             }
 
@@ -425,6 +479,66 @@ namespace Game.Gameplay.Player.Torso
             {
                 _currentMagneticTarget = null;
             }
+        }
+
+        public void OnTick(float delta)
+        {
+            if (!isSpawned || isServer || !isOwner)
+            {
+                return;
+            }
+
+            if (_deathHandler != null && !_deathHandler.IsAlive)
+            {
+                return;
+            }
+
+            TorsoInputData tickInput = new TorsoInputData(
+                _sampledMoveInput,
+                _sampledAimInput,
+                _queuedGrabForTick,
+                _queuedThrowForTick,
+                _sampledMagnetHeld,
+                _queuedInteractForTick
+            );
+
+            _queuedGrabForTick = false;
+            _queuedThrowForTick = false;
+            _queuedInteractForTick = false;
+
+            bool hasActiveContinuous =
+                tickInput.MoveDirection.sqrMagnitude > 0.0001f ||
+                tickInput.AimDirection.sqrMagnitude >= 0.04f ||
+                tickInput.MagnetHeld;
+
+            if (tickInput.HasDiscreteActions)
+            {
+                _idleRedundancyRemaining = hasActiveContinuous ? IdleStopRedundancyTicks : 0;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendTorsoReliableInputServerRpc(tickInput);
+            }
+            else if (hasActiveContinuous)
+            {
+                _idleRedundancyRemaining = IdleStopRedundancyTicks;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendTorsoInputServerRpc(tickInput);
+            }
+            else if (_idleRedundancyRemaining > 0)
+            {
+                _idleRedundancyRemaining--;
+                tickInput.Sequence = unchecked(++_outboundInputSeq);
+                SendTorsoInputServerRpc(tickInput);
+            }
+        }
+
+        private void ResetQueuedNetworkInput()
+        {
+            _sampledMoveInput = Vector2.zero;
+            _sampledAimInput = Vector2.zero;
+            _sampledMagnetHeld = false;
+            _queuedGrabForTick = false;
+            _queuedThrowForTick = false;
+            _queuedInteractForTick = false;
         }
 
         private void LateUpdate()
@@ -442,26 +556,32 @@ namespace Game.Gameplay.Player.Torso
             {
                 return;
             }
-            ProcessTorsoInput(inputData);
+            ProcessTorsoInput(inputData, bypassSequence: false);
         }
 
         [ServerRpc(Channel.ReliableOrdered, requireOwnership: false)]
-        private void SendTorsoActionServerRpc(bool grab, bool throwTrigger, bool interact, RPCInfo info = default)
+        private void SendTorsoReliableInputServerRpc(TorsoInputData inputData, RPCInfo info = default)
         {
             if (owner.HasValue && info.sender != owner.Value && !info.sender.isServer)
             {
                 return;
             }
-            if (grab) _pendingInput.GrabTriggered = true;
-            if (throwTrigger) _pendingInput.ThrowTriggered = true;
-            if (interact) _pendingInput.InteractTriggered = true;
+            ProcessTorsoInput(inputData, bypassSequence: false);
         }
 
-        private void ProcessTorsoInput(TorsoInputData inputData)
+        private void ProcessTorsoInput(TorsoInputData inputData, bool bypassSequence = false)
         {
-            _pendingInput.MoveDirection = inputData.MoveDirection;
-            _pendingInput.AimDirection = inputData.AimDirection;
-            _pendingInput.MagnetHeld = inputData.MagnetHeld;
+            if (bypassSequence || !_hasProcessedInputSeq || (sbyte)(inputData.Sequence - _lastProcessedInputSeq) > 0)
+            {
+                if (!bypassSequence)
+                {
+                    _lastProcessedInputSeq = inputData.Sequence;
+                    _hasProcessedInputSeq = true;
+                }
+                _pendingInput.MoveDirection = inputData.MoveDirection;
+                _pendingInput.AimDirection = inputData.AimDirection;
+                _pendingInput.MagnetHeld = inputData.MagnetHeld;
+            }
 
             if (inputData.GrabTriggered) _pendingInput.GrabTriggered = true;
             if (inputData.ThrowTriggered) _pendingInput.ThrowTriggered = true;
@@ -650,8 +770,27 @@ namespace Game.Gameplay.Player.Torso
                 return;
             }
 
-            Vector3 searchCenter = _holdSocket.position;
-            int count = Physics.OverlapSphereNonAlloc(searchCenter, _grabRadius, _grabColliders, _grabLayer, QueryTriggerInteraction.Collide);
+            Vector3 referencePos = _holdSocket != null ? _holdSocket.position : transform.position;
+            int count;
+
+            if (_isFused)
+            {
+                float groundY = Coordinator != null && Coordinator.Legs != null
+                    ? Coordinator.Legs.transform.position.y
+                    : (referencePos.y - _fusedGrabDownwardReach);
+
+                Vector3 pointTop = referencePos;
+                Vector3 pointBottom = new Vector3(referencePos.x, groundY + 0.25f, referencePos.z);
+                count = Physics.OverlapCapsuleNonAlloc(pointTop, pointBottom, _fusedGrabRadius, _grabColliders, _grabLayer, QueryTriggerInteraction.Collide);
+            }
+            else
+            {
+                count = Physics.OverlapSphereNonAlloc(referencePos, _grabRadius, _grabColliders, _grabLayer, QueryTriggerInteraction.Collide);
+            }
+
+            IGrabbable closestGrabbable = null;
+            float closestSqrDist = float.MaxValue;
+            Transform legsTransform = Coordinator != null && Coordinator.Legs != null ? Coordinator.Legs.transform : null;
 
             for (int i = 0; i < count; i++)
             {
@@ -661,12 +800,27 @@ namespace Game.Gameplay.Player.Torso
                     continue;
                 }
 
-                var grabbable = col.GetComponentInParent<IGrabbable>();
+                if (legsTransform != null && (col.transform == legsTransform || col.transform.IsChildOf(legsTransform)))
+                {
+                    continue;
+                }
+
+                var grabbable = ResolveCachedGrabbable(col);
                 if (grabbable != null && !grabbable.IsGrabbed)
                 {
-                    Grab(grabbable);
-                    break;
+                    Vector3 targetPos = (grabbable is Component comp) ? comp.transform.position : col.transform.position;
+                    float sqrDist = (targetPos - referencePos).sqrMagnitude;
+                    if (sqrDist < closestSqrDist)
+                    {
+                        closestSqrDist = sqrDist;
+                        closestGrabbable = grabbable;
+                    }
                 }
+            }
+
+            if (closestGrabbable != null)
+            {
+                Grab(closestGrabbable);
             }
         }
 
@@ -798,9 +952,21 @@ namespace Game.Gameplay.Player.Torso
 
             _magnetBeamEndPoint = origin + aimDir * _magnetRange;
 
+            Vector3 castOrigin = origin;
+            float castRadius = _magnetRadius;
+            if (_isFused)
+            {
+                float groundY = Coordinator != null && Coordinator.Legs != null
+                    ? Coordinator.Legs.transform.position.y
+                    : (origin.y - _fusedGrabDownwardReach);
+
+                castOrigin = new Vector3(origin.x, (origin.y + groundY + 0.3f) * 0.5f, origin.z);
+                castRadius = Mathf.Max(_magnetRadius, (origin.y - (groundY + 0.2f)) * 0.5f);
+            }
+
             int hitCount = Physics.SphereCastNonAlloc(
-                origin,
-                _magnetRadius,
+                castOrigin,
+                castRadius,
                 aimDir,
                 _magnetRaycastHits,
                 _magnetRange,
@@ -813,6 +979,7 @@ namespace Game.Gameplay.Player.Torso
             RaycastHit closestWallHit = default;
             bool wallBlocked = false;
             float wallHitDistance = float.MaxValue;
+            Transform legsTransform = Coordinator != null && Coordinator.Legs != null ? Coordinator.Legs.transform : null;
 
             for (int i = 0; i < hitCount; i++)
             {
@@ -823,8 +990,13 @@ namespace Game.Gameplay.Player.Torso
                     continue;
                 }
 
-                var heavyDraggable = col.GetComponentInParent<IHeavyMagneticDraggable>();
-                var magnetic = heavyDraggable != null ? (IMagnetic)heavyDraggable : col.GetComponentInParent<IMagnetic>();
+                if (legsTransform != null && (col.transform == legsTransform || col.transform.IsChildOf(legsTransform)))
+                {
+                    continue;
+                }
+
+                var heavyDraggable = ResolveCachedHeavyDraggable(col);
+                var magnetic = heavyDraggable != null ? (IMagnetic)heavyDraggable : ResolveCachedMagnetic(col);
 
                 if (magnetic == null)
                 {
@@ -880,14 +1052,29 @@ namespace Game.Gameplay.Player.Torso
 
             if (bestTarget == null && !wallBlocked)
             {
-                int closeCount = Physics.OverlapSphereNonAlloc(origin, 1.8f, _magnetColliders, _magneticLayer, QueryTriggerInteraction.Collide);
+                int closeCount;
+                if (_isFused)
+                {
+                    float groundY = Coordinator != null && Coordinator.Legs != null
+                        ? Coordinator.Legs.transform.position.y
+                        : (origin.y - _fusedGrabDownwardReach);
+                    Vector3 top = origin;
+                    Vector3 bottom = new Vector3(origin.x, groundY + 0.25f, origin.z);
+                    closeCount = Physics.OverlapCapsuleNonAlloc(top, bottom, 2.2f, _magnetColliders, _magneticLayer, QueryTriggerInteraction.Collide);
+                }
+                else
+                {
+                    closeCount = Physics.OverlapSphereNonAlloc(origin, 1.8f, _magnetColliders, _magneticLayer, QueryTriggerInteraction.Collide);
+                }
+
                 for (int i = 0; i < closeCount; i++)
                 {
                     Collider col = _magnetColliders[i];
                     if (col == null || col.transform == transform || col.transform.IsChildOf(transform)) continue;
+                    if (legsTransform != null && (col.transform == legsTransform || col.transform.IsChildOf(legsTransform))) continue;
 
-                    var heavy = col.GetComponentInParent<IHeavyMagneticDraggable>();
-                    var mag = heavy != null ? (IMagnetic)heavy : col.GetComponentInParent<IMagnetic>();
+                    var heavy = ResolveCachedHeavyDraggable(col);
+                    var mag = heavy != null ? (IMagnetic)heavy : ResolveCachedMagnetic(col);
                     if (mag != null && (heavy != null || mag.CanBeAttracted))
                     {
                         bestTarget = mag;
@@ -969,6 +1156,112 @@ namespace Game.Gameplay.Player.Torso
             _pendingInput.MagnetHeld = active;
         }
 
+        private const int MaxColliderCacheEntries = 128;
+
+        private readonly System.Collections.Generic.Dictionary<Collider, IGrabbable> _grabbableCache = new(32);
+        private readonly System.Collections.Generic.Dictionary<Collider, IHeavyMagneticDraggable> _heavyDraggableCache = new(32);
+        private readonly System.Collections.Generic.Dictionary<Collider, IMagnetic> _magneticCache = new(32);
+        private readonly System.Collections.Generic.Dictionary<Collider, IInteractableMechanism> _mechanismCache = new(32);
+
+        private void ClearColliderCaches()
+        {
+            _grabbableCache.Clear();
+            _heavyDraggableCache.Clear();
+            _magneticCache.Clear();
+            _mechanismCache.Clear();
+        }
+
+        private static bool IsUnityAlive<T>(T obj) where T : class
+        {
+            if (obj is UnityEngine.Object unityObj)
+            {
+                return unityObj != null;
+            }
+            return obj != null;
+        }
+
+        private static bool TryGetCachedAlive<T>(
+            Collider col,
+            System.Collections.Generic.Dictionary<Collider, T> cache,
+            out T value) where T : class
+        {
+            if (cache.TryGetValue(col, out value))
+            {
+                if (value == null)
+                {
+                    return true;
+                }
+
+                if (IsUnityAlive(value))
+                {
+                    return true;
+                }
+
+                cache.Remove(col);
+                value = null;
+            }
+
+            return false;
+        }
+
+        private static void StoreCachedComponent<T>(
+            Collider col,
+            System.Collections.Generic.Dictionary<Collider, T> cache,
+            T value) where T : class
+        {
+            if (cache.Count >= MaxColliderCacheEntries)
+            {
+                cache.Clear();
+            }
+
+            if (value != null || cache.Count < MaxColliderCacheEntries)
+            {
+                cache[col] = value;
+            }
+        }
+
+        private IGrabbable ResolveCachedGrabbable(Collider col)
+        {
+            if (col == null) return null;
+            if (TryGetCachedAlive(col, _grabbableCache, out var cached)) return cached;
+            cached = col.GetComponentInParent<IGrabbable>();
+            StoreCachedComponent(col, _grabbableCache, cached);
+            return cached;
+        }
+
+        private IHeavyMagneticDraggable ResolveCachedHeavyDraggable(Collider col)
+        {
+            if (col == null) return null;
+            if (TryGetCachedAlive(col, _heavyDraggableCache, out var cached)) return cached;
+            cached = col.GetComponentInParent<IHeavyMagneticDraggable>();
+            StoreCachedComponent(col, _heavyDraggableCache, cached);
+            return cached;
+        }
+
+        private IMagnetic ResolveCachedMagnetic(Collider col)
+        {
+            if (col == null) return null;
+            if (TryGetCachedAlive(col, _magneticCache, out var cached)) return cached;
+            cached = col.GetComponentInParent<IMagnetic>();
+            StoreCachedComponent(col, _magneticCache, cached);
+            return cached;
+        }
+
+        private IInteractableMechanism ResolveCachedMechanism(Collider col)
+        {
+            if (col == null) return null;
+            if (TryGetCachedAlive(col, _mechanismCache, out var cached)) return cached;
+            if (!col.TryGetComponent<IInteractableMechanism>(out cached))
+            {
+                if (col.attachedRigidbody == null || !col.attachedRigidbody.TryGetComponent<IInteractableMechanism>(out cached))
+                {
+                    cached = col.GetComponentInParent<IInteractableMechanism>();
+                }
+            }
+            StoreCachedComponent(col, _mechanismCache, cached);
+            return cached;
+        }
+
         private void ApplyMechanismInteraction()
         {
             if (!_pendingInput.InteractTriggered)
@@ -986,9 +1279,8 @@ namespace Game.Gameplay.Player.Torso
                 Collider col = _mechanismColliders[i];
                 if (col == null || col.transform == transform || col.transform.IsChildOf(transform)) continue;
 
-                if (col.TryGetComponent<IInteractableMechanism>(out var mechanism) ||
-                    (col.attachedRigidbody != null && col.attachedRigidbody.TryGetComponent<IInteractableMechanism>(out mechanism)) ||
-                    (col.GetComponentInParent<IInteractableMechanism>() is { } pMech && (mechanism = pMech) != null))
+                var mechanism = ResolveCachedMechanism(col);
+                if (mechanism != null)
                 {
                     mechanism.Toggle(gameObject);
                     _pendingInput.GrabTriggered = false;
@@ -1114,8 +1406,7 @@ namespace Game.Gameplay.Player.Torso
                     _rigidbody.angularVelocity = Vector3.zero;
                 }
 
-                bool canSimulate = !isSpawned || isServer;
-                _rigidbody.isKinematic = isFused || !canSimulate;
+                ConfigureRigidbodyAuthority();
                 if (isFused)
                 {
                     _rigidbody.constraints = RigidbodyConstraints.FreezeAll;
@@ -1194,7 +1485,7 @@ namespace Game.Gameplay.Player.Torso
 
             if (isSpawned && !isServer)
             {
-                OnKickedServerRpc(hitPoint, direction, kickForce);
+                OnKickedServerRpc(new KickImpactPayload(hitPoint, direction, kickForce));
                 return;
             }
 
@@ -1210,9 +1501,9 @@ namespace Game.Gameplay.Player.Torso
         }
 
         [ServerRpc(requireOwnership: false)]
-        private void OnKickedServerRpc(Vector3 hitPoint, Vector3 direction, float kickForce)
+        private void OnKickedServerRpc(KickImpactPayload payload)
         {
-            OnKicked(hitPoint, direction, kickForce);
+            OnKicked(payload.HitPoint, payload.Direction, payload.KickForce);
         }
 
         public void OnPushed(Vector3 direction, float force)

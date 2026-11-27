@@ -1,3 +1,4 @@
+using Game.Network.Scopes;
 using UnityEngine;
 using VContainer;
 using VContainer.Unity;
@@ -32,6 +33,37 @@ namespace Game.Network.Injection
             {
                 _container.InjectGameObject(instance);
             }
+        }
+
+        public static bool TryInjectFromActiveScope(GameObject instance)
+        {
+            if (instance == null)
+            {
+                return false;
+            }
+
+            var scene = instance.scene;
+            if (scene.IsValid() && scene.isLoaded)
+            {
+                var scopes = Object.FindObjectsByType<LifetimeScope>(FindObjectsSortMode.None);
+                for (int i = 0; i < scopes.Length; i++)
+                {
+                    var scope = scopes[i];
+                    if (scope != null && scope != GameLifetimeScope.Instance && scope.gameObject.scene == scene && scope.Container != null)
+                    {
+                        scope.Container.InjectGameObject(instance);
+                        return true;
+                    }
+                }
+            }
+
+            if (GameLifetimeScope.Instance != null && GameLifetimeScope.Instance.Container != null)
+            {
+                GameLifetimeScope.Instance.Container.InjectGameObject(instance);
+                return true;
+            }
+
+            return false;
         }
     }
 }

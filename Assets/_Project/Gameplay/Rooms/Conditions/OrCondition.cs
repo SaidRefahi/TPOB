@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using TriInspector;
 using UnityEngine;
 
@@ -10,6 +11,7 @@ namespace Game.Gameplay.Rooms.Conditions
         [Group("Composición OR")]
         [SerializeField] private ConditionBase[] _conditions;
 
+        public IReadOnlyList<ConditionBase> Conditions => _conditions;
         public override event Action<bool> OnConditionChanged;
 
         public override bool IsSatisfied
@@ -69,7 +71,30 @@ namespace Game.Gameplay.Rooms.Conditions
 
         public void SetConditions(ConditionBase[] conditions)
         {
+            if (isActiveAndEnabled && _conditions != null)
+            {
+                for (int i = 0; i < _conditions.Length; i++)
+                {
+                    if (_conditions[i] != null)
+                    {
+                        _conditions[i].OnConditionChanged -= HandleChildConditionChanged;
+                    }
+                }
+            }
+
             _conditions = conditions;
+
+            if (isActiveAndEnabled && _conditions != null)
+            {
+                for (int i = 0; i < _conditions.Length; i++)
+                {
+                    if (_conditions[i] != null)
+                    {
+                        _conditions[i].OnConditionChanged -= HandleChildConditionChanged;
+                        _conditions[i].OnConditionChanged += HandleChildConditionChanged;
+                    }
+                }
+            }
         }
     }
 }

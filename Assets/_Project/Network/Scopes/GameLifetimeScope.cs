@@ -27,10 +27,13 @@ namespace Game.Network.Scopes
                 {
                     if (nms[i] != null && nms[i] != Instance._networkManager && nms[i] != NetworkManager.main)
                     {
+                        nms[i].enabled = false;
+                        nms[i].gameObject.SetActive(false);
                         Destroy(nms[i].gameObject);
                     }
                 }
 
+                gameObject.SetActive(false);
                 Destroy(gameObject);
                 return;
             }

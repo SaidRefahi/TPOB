@@ -36013,6 +36013,7 @@ MonoBehaviour:
   - Room_2
   - Room_3
   - Room_4
+  - Room_5
   _victoryScene: Victory
 --- !u!114 &795780421
 MonoBehaviour:
@@ -37280,7 +37281,7 @@ MonoBehaviour:
   _networkRules: {fileID: 0}
   _visitiblityRules: {fileID: 0}
   _roomIndex: 4
-  _roomName: Level_04
+  _roomName: Level_4
   _roomState:
     _value: 0
     _ownerAuth: 0
@@ -48063,7 +48064,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7907480012068435217, guid: 05b54c37ee496b142b9c21ccb376a5a4, type: 3}
       propertyPath: _mass
-      value: 30
+      value: 45
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
@@ -48852,7 +48853,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5228322820098875872, guid: 03e1ead18e4bb0848885c12a9d5f2fde, type: 3}
       propertyPath: _requiredMass
-      value: 25
+      value: 45
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
@@ -48899,7 +48900,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2d74d1c9b91c58a4fa9e1acb175818dd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Game.Gameplay::Game.Gameplay.Level.LevelDefinition
-  _levelName: Level_04
+  _levelName: Level_4
   _levelIndex: 4
   _groundY: 0
   _subterraneanDeadzoneY: -3

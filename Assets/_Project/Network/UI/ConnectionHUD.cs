@@ -128,7 +128,10 @@ namespace Game.Network.UI
             if (isConnected)
             {
                 string mode = _networkService != null && _networkService.IsServer ? "Host (Servidor + Jugador 1)" : "Cliente (Jugador 2)";
+                string route = _networkService != null ? _networkService.ConnectionRouteSummary : "Conectado";
+                int ping = _networkService != null ? _networkService.CurrentPingMs : 0;
                 GUILayout.Label($"Conexión: <color=#55FF55><b>● En Línea</b> ({mode})</color>");
+                GUILayout.Label($"Ruta: <b>{route}</b>" + (ping > 0 ? $" · Ping: <b>{ping} ms</b>" : " · <b>0 ms</b>"));
             }
             else
             {

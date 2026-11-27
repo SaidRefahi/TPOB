@@ -70,6 +70,8 @@ namespace Game.Gameplay.Checkpoints
         public Transform LegsSpawnPoint => _legsSpawnPoint != null ? _legsSpawnPoint : transform;
         public Transform TorsoSpawnPoint => _torsoSpawnPoint != null ? _torsoSpawnPoint : transform;
 
+        private CheckpointSystem _cachedCheckpointSystem;
+
         private void Awake()
         {
             if (_impulseSource == null)
@@ -82,7 +84,16 @@ namespace Game.Gameplay.Checkpoints
                 _indicatorRenderer = GetComponentInChildren<Renderer>();
             }
 
+            _cachedCheckpointSystem = GetComponentInParent<CheckpointSystem>();
             UpdateVisuals(_hasLegsReached, _hasTorsoReached);
+        }
+
+        private void Start()
+        {
+            if (_cachedCheckpointSystem == null)
+            {
+                _cachedCheckpointSystem = FindFirstObjectByType<CheckpointSystem>();
+            }
         }
 
         protected override void OnSpawned()
@@ -165,10 +176,9 @@ namespace Game.Gameplay.Checkpoints
             if (!isFused && role == PlayerRole.Legs && _hasLegsReached) return;
             if (!isFused && role == PlayerRole.Torso && _hasTorsoReached) return;
 
-            var system = FindFirstObjectByType<CheckpointSystem>();
-            if (system != null)
+            if (_cachedCheckpointSystem != null)
             {
-                system.RegisterCheckpointReached(this, role, isFused);
+                _cachedCheckpointSystem.RegisterCheckpointReached(this, role, isFused);
             }
         }
 

@@ -36925,6 +36925,7 @@ MonoBehaviour:
   - Room_2
   - Room_3
   - Room_4
+  - Room_5
   _victoryScene: Victory
 --- !u!114 &795780421
 MonoBehaviour:
@@ -38686,7 +38687,7 @@ MonoBehaviour:
   _networkRules: {fileID: 0}
   _visitiblityRules: {fileID: 0}
   _roomIndex: 3
-  _roomName: Level_03
+  _roomName: Level_3
   _roomState:
     _value: 0
     _ownerAuth: 0
@@ -51707,7 +51708,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2d74d1c9b91c58a4fa9e1acb175818dd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Game.Gameplay::Game.Gameplay.Level.LevelDefinition
-  _levelName: Level_03
+  _levelName: Level_3
   _levelIndex: 3
   _groundY: 0
   _subterraneanDeadzoneY: -3

@@ -9,15 +9,16 @@ tags:
   - vcontainer
   - roadmap
 created: 2026-09-22
-updated: 2026-09-28
+updated: 2026-11-24
+status: Implementado
 ---
 
-# 🎮 Documentación Técnica y Plan de Implementación: Menú Principal, Lobby y Menú de Pausa
+# 🎮 Documentación Técnica y Plan de Implementación: Menú Principal, Modo Local, Lobby y Menú de Pausa
 
-Este documento detalla la arquitectura de software, los contratos de red y el plan de implementación por fases para los sistemas de interfaz de usuario de **Two Pilots, One Robot (TPOB)**:
-1. **Menú Principal**: Creación de partida (`Host`), conexión por IP/Puerto (`Connect`), panel de opciones (`Settings`) y salida (`Exit`).
-2. **Lobby de Pre-Ingreso**: Selección exclusiva de roles (**Piernas** vs **Torso**) con prevención autoritativa de duplicados, alternancia pre-confirmación, visualización detallada de habilidades y controles de cada parte, y arranque sincronizado de la campaña.
-3. **Menú de Pausa In-Game**: Suspensión segura de inputs en red (sin congelar `Time.timeScale`), reanudar, acceso a opciones y desconexión limpia hacia el menú principal.
+Este documento detalla la arquitectura de software, los contratos de red y las fases implementadas para los sistemas de interfaz de usuario de **Two Pilots, One Robot (TPOB)**:
+1. **Menú Principal**: Partida en **Modo Local** (`IsLocalMode` con selector de sala), creación de partida Online por código `TPOB-XXXX` (`PurrTransport`), unión a sala (`Join`), cambio rápido de idioma **ES/EN** (`LocalizationService`), panel de opciones con **Input Rebinding** (`SettingsView` + `InputRebindRowUI`) y salida (`Exit`).
+2. **Lobby de Pre-Ingreso**: Selección exclusiva de roles (**Piernas** vs **Torso**), botón de **Swap de Roles**, selector de sala inicial (`Room_1`–`Room_5`), visualización detallada de habilidades y arranque sincronizado.
+3. **Menú de Pausa In-Game y Pantalla de Victoria**: Pausa sincronizada en red (`RobotCoordinator._isGamePaused`), **Swap de Roles en caliente** desde Pausa (`TPOBPlayerSpawner.SwapRolesOnServer()`), opciones, desconexión limpia y pantalla final `Victory.unity` (`VictoryPresenter`).
 
 ---
 
@@ -30,31 +31,35 @@ stateDiagram-v2
 
     state MainMenu {
         [*] --> MenuPrincipal
+        MenuPrincipal --> ModalNivelLocal : Clic "Jugar Local"
         MenuPrincipal --> ModalConectar : Clic "Unirse a Partida"
-        MenuPrincipal --> PanelOpciones : Clic "Opciones"
+        MenuPrincipal --> PanelOpciones : Clic "Opciones / Controles"
         PanelOpciones --> MenuPrincipal : Clic "Volver"
         MenuPrincipal --> Desktop : Clic "Salir"
     }
 
-    MainMenu --> Lobby : Host Creado / Cliente Conectado (NetworkService)
+    ModalNivelLocal --> InGame : IsLocalMode = true -> LoadRoomAsync(Room_1..5)
+    MainMenu --> Lobby : Host (TPOB-XXXX) / Cliente Conectado (PurrTransport)
 
     state Lobby {
         [*] --> EsperandoJugadores
-        EsperandoJugadores --> SeleccionandoRol : Inspección Habilidades
+        EsperandoJugadores --> SeleccionandoRol : Elegir Piernas/Torso o SwapRoles
         SeleccionandoRol --> RolConfirmado : Clic "Confirmar / Listo"
         RolConfirmado --> SeleccionandoRol : Clic "Cancelar Listo"
     }
 
-    Lobby --> InGame : Ambos Listos -> Servidor Inicia Sala 1 (Room_01)
+    Lobby --> InGame : Ambos Listos -> Servidor Inicia Sala Elegida (Room_1..Room_5)
 
     state InGame {
         [*] --> GameplayActivo
-        GameplayActivo --> MenuPausa : Input "Escape" / "Start"
-        MenuPausa --> GameplayActivo : Clic "Reanudar"
+        GameplayActivo --> MenuPausa : Input "Escape" / "Start" (_isGamePaused SyncVar)
+        MenuPausa --> GameplayActivo : Clic "Reanudar" o "Swap de Roles"
         MenuPausa --> PanelOpciones : Clic "Opciones"
         PanelOpciones --> MenuPausa : Clic "Volver"
     }
 
+    InGame --> Victory : Superar Room_5 -> Victory.unity
+    Victory --> MainMenu : Volver al Menú Principal
     MenuPausa --> MainMenu : Clic "Salir al Menú" (Disconnect Limpio)
     MenuPausa --> Desktop : Clic "Salir al Escritorio"
 ```
@@ -657,8 +662,27 @@ En `Boot.unity` (la escena índice 0):
 
 ---
 
+## 🚀 FASE 6: Expansiones Implementadas Post-MVP `[COMPLETADA]`
+
+Tras completar el flujo base MVP, se integraron en producción las siguientes capacidades:
+
+1. **Modo Local (`MainMenuPresenter` + `GameManager.IsLocalMode`):**
+   - Permite seleccionar sala (`LevelSelectModalUI` sobre `Room_1`–`Room_5`) e iniciar partida local instantánea para 2 jugadores en la misma máquina sin abrir sockets de red.
+2. **Conexión Online por Código de Sala (`PurrTransport`):**
+   - Generación automática y botón de copiado al portapapeles de códigos `TPOB-XXXX`, conectando vía NAT Punchthrough UDP directo con fallback transparente a Relay (ver [[10_Sistema_Online_y_Arquitectura_de_Red]]).
+3. **Swap de Roles en Lobby y en Pausa (`SwapRolesOnServer`):**
+   - Tanto en `LobbyNetworkController` (`LobbyStatePacket` `IPacked`) como en plena partida desde `PauseMenuPresenter`, los jugadores pueden intercambiar `PlayerRole.Legs` ⇄ `PlayerRole.Torso` reasignando `GiveOwnership` sin recargar la sala.
+4. **Pausa Sincronizada en Red (`RobotCoordinator._isGamePaused`):**
+   - Al pausar en Online, el estado viaja por `RequestTogglePauseServerRpc` ➔ `SyncVar<bool> _isGamePaused` + `ApplyPauseStateObserversRpc`, manteniendo a ambos pilotos sincronizados.
+5. **Localización Dinámica (`LocalizationService`) e Input Rebinding (`InputRebindRowUI`):**
+   - Conmutación en vivo entre Español e Inglés y reasignación persistente de teclas/botones guardada en `SettingsService`, junto con pulido táctil DOTween (`UIButtonPolish`), deduplicación automática de `EventSystem` (`UIInputModuleFixer`) y escena final `Victory.unity` (`VictoryPresenter`).
+
+---
+
 ## 📚 Enlaces de Interés Relacionados
 - [[00_Index|Centro de Documentación]]
 - [[02_Arquitectura|Arquitectura de Software y PurrNet]]
-- [[04_Plan_de_Implementacion|Plan de Implementación de Campaña (14 Fases)]]
+- [[04_Plan_de_Implementacion|Plan de Implementación de Campaña]]
+- [[10_Sistema_Online_y_Arquitectura_de_Red|Sistema Online y Arquitectura de Red]]
+- [[11_Plan_Maestro_y_Guia_Online|Plan Maestro de Optimización Online e Invariantes]]
 - [AGENTS.md](file:///c:/Users/SaidR/Documents/GitHub/TPOB/AGENTS.md)
